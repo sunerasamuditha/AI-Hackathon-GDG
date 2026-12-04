@@ -1,0 +1,50 @@
+[project]
+name = "ellanga-workspace"
+version = "0.1.0"
+description = "Ellanga: Neuro-Symbolic Multi-Agent Digital Twin for Sri Lanka's Ancient Tank Cascades"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "ellanga-contracts",
+    "ellanga-hydrology",
+    "ellanga-optimizer",
+    "ellanga-api",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+    "httpx>=0.28.0",
+]
+
+[tool.uv.workspace]
+members = [
+    "packages/contracts",
+    "packages/hydrology",
+    "packages/optimizer",
+    "apps/api",
+]
+
+[tool.uv.sources]
+ellanga-contracts = { workspace = true }
+ellanga-hydrology = { workspace = true }
+ellanga-optimizer = { workspace = true }
+ellanga-api = { workspace = true }
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = [
+    "packages/contracts/tests",
+    "packages/hydrology/tests",
+    "packages/optimizer/tests",
+    "apps/api/tests",
+    "evals/tests",
+]

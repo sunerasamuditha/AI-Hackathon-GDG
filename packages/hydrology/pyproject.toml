@@ -1,0 +1,16 @@
+[project]
+name = "ellanga-hydrology"
+version = "0.1.0"
+description = "Deterministic IWMI RR-48 hydrology engine, Thirappane 6-tank cascade specs, SAR assimilation, and scenarios"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "ellanga-contracts",
+    "numpy>=2.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ellanga_hydrology"]

@@ -1,0 +1,32 @@
+# Secrets & local env — NEVER commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Web
+node_modules/
+apps/web/dist/
+apps/web/.vite/
+playwright-report/
+test-results/
+
+# Local runtime DBs & build artifacts
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.DS_Store
+evals/runs/

@@ -1,0 +1,57 @@
+# =============================================================================
+# Ellanga — Local Single-Origin Production Stack + Optional Offline Gateway
+#
+# Standard launch:
+#   docker compose up --build
+#
+# With optional local Gemma 4 E2B offline village gateway (Ollama):
+#   ENABLE_OLLAMA_GATEWAY=true docker compose --profile offline-gateway up --build
+#   docker compose exec ollama-village-gateway ollama pull gemma4:e2b
+# =============================================================================
+
+services:
+  ellanga:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ellanga-thirappane:local
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "8080"
+      ELLANGA_HOST: "0.0.0.0"
+      ELLANGA_PORT: "8080"
+      ELLANGA_A2A_BASE_URL: "${ELLANGA_A2A_BASE_URL:-http://localhost:8080}"
+      ELLANGA_CORS_ORIGINS: "${ELLANGA_CORS_ORIGINS:-http://localhost:8080,http://localhost:5173}"
+      ENABLE_OLLAMA_GATEWAY: "${ENABLE_OLLAMA_GATEWAY:-false}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://ollama-village-gateway:11434}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-gemma4:e2b}"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4)",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  ollama-village-gateway:
+    image: ollama/ollama:latest
+    profiles:
+      - offline-gateway
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  ollama_models:
