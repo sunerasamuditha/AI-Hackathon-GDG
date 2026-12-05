@@ -1,7 +1,8 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Sparkles } from "lucide-react";
-import { getJson, postJson, useApprovals, useCascadeFacts, useRegistry, useScenario, useScenarios, type Approval, type Explanation } from "../../lib/api";
+import { getJson, LIVE_STALE_MS, postJson, useApprovals, useCascadeFacts, useRegistry, useScenario, useScenarios, type Approval, type Explanation } from "../../lib/api";
+import { LoadError } from "../../components/LoadError";
 import { fmtDateTime, fmtNumber, fmtVolume, hoursLabel, tankName } from "../../lib/format";
 import { useT, type MessageKey } from "../../lib/i18n";
 import { useUi } from "../../lib/store";
@@ -28,13 +29,8 @@ export default function PlanPage() {
   const cascadeId = picked && cascades.some((c) => c.id === picked) ? picked : (cascades[0]?.id ?? null);
 
   if (registry.error || scenario.error) {
-    return (
-      <main className="page">
-        <div className="page-inner">
-          <div className="callout danger">{t("common.error", { message: (registry.error ?? scenario.error)!.message })}</div>
-        </div>
-      </main>
-    );
+    const retry = () => [registry, scenario].forEach((q) => q.error && void q.refetch());
+    return <LoadError message={(registry.error ?? scenario.error)!.message} onRetry={retry} />;
   }
   if (!registry.data || !scenario.data) {
     return (
@@ -60,19 +56,23 @@ export default function PlanPage() {
               {t("scenario.label")}
             </label>
             <select id="plan-scenario" className="select" value={scenarioKey} onChange={(e) => setScenario(e.target.value)}>
-              {(scenarios.data ?? []).map((s) => (
-                <option key={s.key} value={s.key}>
-                  {t(`scenario.${s.key}` as MessageKey)}
-                </option>
-              ))}
+              {[...(scenarios.data ?? [])]
+                .sort((a, b) => Number(b.key === "live") - Number(a.key === "live"))
+                .map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {t(`scenario.${s.key}` as MessageKey)}
+                  </option>
+                ))}
             </select>
           </div>
         </header>
 
-        <p className="scenario-hint" style={{ margin: "-10px 0 0" }}>
-          {t(`scenario.${sc.key}.hint` as MessageKey)}
-        </p>
-        {flood ? <FloodOverview scenario={sc} /> : <DroughtOverview scenario={sc} />}
+        {sc.key !== "live" && (
+          <p className="scenario-hint" style={{ margin: "-10px 0 0" }}>
+            {t(`scenario.${sc.key}.hint` as MessageKey)}
+          </p>
+        )}
+        {sc.key === "live" ? <LiveOverview scenario={sc} /> : flood ? <FloodOverview scenario={sc} /> : <DroughtOverview scenario={sc} />}
 
         <div className="plan-layout">
           <nav className="card plan-list" aria-label={t("plan.cascades")}>
@@ -154,6 +154,40 @@ function FloodOverview({ scenario }: { scenario: ScenarioPayload }) {
         </div>
       </section>
     </div>
+  );
+}
+
+function LiveOverview({ scenario }: { scenario: ScenarioPayload }) {
+  const t = useT();
+  const lang = useUi((s) => s.lang);
+  const m = scenario.metrics;
+  const trigger = num(m.trigger_h);
+  const heavy = num(m.heavy_rain_start_h);
+  const step = scenario.step_hours;
+  const live = scenario.live;
+  const markers = [
+    trigger !== null ? { index: trigger / step, label: t("time.decision"), color: "var(--brand)" } : null,
+    heavy !== null ? { index: heavy / step, label: t("time.heavy"), color: "var(--risk-3)" } : null,
+  ].filter((x): x is { index: number; label: string; color: string } => x !== null);
+  return (
+    <section className="card" data-tour="live-plan">
+      <h2>{t("plan.live.title")}</h2>
+      <p className="small" style={{ marginTop: 4 }}>
+        {trigger === null
+          ? t("plan.live.off", { mm: fmtNumber(num(m.basin_peak_24h_mm), lang) })
+          : t("plan.live.on", { heavy: heavy !== null ? fmtDateTime(hourIso(scenario, heavy), lang) : "—", start: fmtDateTime(hourIso(scenario, trigger), lang) })}
+      </p>
+      <RainBars values={scenario.basin_rain_mm} nowIndex={0} markers={markers} height={70} ariaLabel={t("time.forecast", { hours: step })} />
+      {live && (
+        <p className="xs muted" style={{ margin: "8px 0 0" }}>
+          {t("plan.live.updated", {
+            time: fmtDateTime(live.updated_utc, lang),
+            source: live.forecast_source,
+            date: live.radar_pass_utc ? fmtDateTime(live.radar_pass_utc, lang) : "—",
+          })}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -380,7 +414,7 @@ function Explain({ scenario, cascadeId }: { scenario: string; cascadeId: string 
     queryKey: ["explain", scenario, cascadeId, lang],
     queryFn: () => getJson<Explanation>(`/api/explain?scenario=${scenario}&cascade=${cascadeId}&lang=${lang}`),
     enabled: asked,
-    staleTime: Infinity,
+    staleTime: scenario === "live" ? LIVE_STALE_MS : Infinity, // Live mode is rebuilt every few hours
     retry: 0,
   });
   if (!asked) {

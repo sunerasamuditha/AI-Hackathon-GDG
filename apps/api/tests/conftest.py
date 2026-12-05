@@ -25,6 +25,7 @@ def settings(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyp
         prewarm_ai=False,
         store_backend="memory",
         edge_hmac_secret="test-edge-secret",
+        live_enabled=False,  # Live mode fetches today's weather; its logic is tested offline in test_live.py
     )
 
 

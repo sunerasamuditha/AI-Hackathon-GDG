@@ -30,3 +30,8 @@ test-results/
 *.log
 .DS_Store
 evals/runs/
+
+# SQLite audit log and its write-ahead files (local runtime state, never source)
+*.db
+*.db-shm
+*.db-wal

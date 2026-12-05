@@ -38,6 +38,9 @@ def scenarios(request: Request) -> dict[str, Any]:
 
 @router.get("/scenarios/{key}")
 def scenario(key: str, request: Request) -> dict[str, Any]:
+    live = getattr(request.app.state, "live", None)
+    if key == "live" and live is not None:
+        live.ensure_fresh()  # rebuilds inside this request if older than the refresh interval
     try:
         return _basin(request).scenario_payload(key)
     except KeyError as exc:

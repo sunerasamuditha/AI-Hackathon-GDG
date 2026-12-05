@@ -10,6 +10,7 @@ import { TankDrawer } from "../tank/TankDrawer";
 import { BasinMap, type HoverInfo } from "./BasinMap";
 import { MapTools } from "./MapTools";
 import { RainOverlay } from "./RainOverlay";
+import { LoadError } from "../../components/LoadError";
 import { TimeBar } from "./TimeBar";
 import { useScenarioView } from "./useView";
 
@@ -38,16 +39,16 @@ export function MapPage() {
   const view = useScenarioView(scenario.data, registry.data, mode, timeIndex);
   const [hover, setHover] = useState<HoverInfo | null>(null);
   const compact = useCompact();
+  // Google Maps calls this when it refuses the key (for example a website missing from the key's list)
+  const [mapsRefused, setMapsRefused] = useState(false);
+  useEffect(() => {
+    (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => setMapsRefused(true);
+  }, []);
 
   const error = config.error ?? registry.error ?? geometry.error ?? scenario.error;
   if (error) {
-    return (
-      <main className="page">
-        <div className="page-inner">
-          <div className="callout danger">{t("common.error", { message: error.message })}</div>
-        </div>
-      </main>
-    );
+    const retry = () => [config, registry, geometry, scenario].forEach((q) => q.error && void q.refetch());
+    return <LoadError message={error.message} onRetry={retry} />;
   }
   if (!config.data || !registry.data || !geometry.data || !scenario.data || !view) {
     return (
@@ -107,6 +108,11 @@ export function MapPage() {
         </div>
       )}
       {showRain && rainPerHour > 0.2 && <RainOverlay mmPerHour={rainPerHour} />}
+      {mapsRefused && (
+        <div className="float map-refused" role="alert">
+          {t("map.refused")}
+        </div>
+      )}
 
       <div className="float legend" aria-label={t("legend.title")} data-tour="legend">
         {([0, 1, 2, 3] as RiskCode[]).map((c) => (

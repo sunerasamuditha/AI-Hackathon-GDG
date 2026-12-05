@@ -1,9 +1,9 @@
 {
- "generated_utc": "2026-12-05T03:04:31+00:00",
- "data_fingerprint": "1009186c3b86",
+ "generated_utc": "2026-12-05T08:36:09+00:00",
+ "data_fingerprint": "11e8c8d2e983",
  "live_ai": true,
- "passed": 24,
- "total": 24,
+ "passed": 25,
+ "total": 25,
  "checks": [
   {
    "name": "Spill solution matches fine-step integration",
@@ -20,19 +20,19 @@
   {
    "name": "Real tanks mapped",
    "passed": true,
-   "value": "249 tanks from OpenStreetMap in 27 cascades",
+   "value": "249 tanks from OpenStreetMap in 39 cascades",
    "detail": "53 carry their own mapped name; the rest are named after the nearest village (GeoNames)."
   },
   {
    "name": "Water balance closes (Cyclone Ditwah)",
    "passed": true,
-   "value": "1.40e-06 m³ unaccounted for",
+   "value": "1.49e-07 m³ unaccounted for",
    "detail": ""
   },
   {
    "name": "Water balance closes (Yala drought)",
    "passed": true,
-   "value": "9.70e-08 m³ unaccounted for",
+   "value": "8.20e-08 m³ unaccounted for",
    "detail": ""
   },
   {
@@ -44,7 +44,7 @@
   {
    "name": "Replay agrees with radar after the storm",
    "passed": true,
-   "value": "159 of 194 tanks: model and Sentinel-1 agree on full or not full on 2 Dec 2025 (mean difference 9 points of fill)",
+   "value": "159 of 194 tanks agree on full or not full on 2 Dec 2025: radar sees 159 full, the model 194 (mean difference 9 points of fill)",
    "detail": "Before the heavy rain (26 Nov) the model is wetter than radar shows; see the known limits."
   },
   {
@@ -56,7 +56,7 @@
   {
    "name": "Warning time before danger",
    "passed": true,
-   "value": "median 60 h, shortest 49 h for the 24 tanks that reach danger after the forecast warning; 1 already in danger before it",
+   "value": "median 60 h, shortest 49 h for the 46 tanks that reach danger after the forecast warning; 0 already in danger before it",
    "detail": "Hours from the forecast trigger until each tank first comes within the critical margin of its bund. A tank already in danger before the trigger (from the rain of the days before) is counted separately, not hidden."
   },
   {
@@ -68,7 +68,7 @@
   {
    "name": "Flood plan reduces water leaving the basin",
    "passed": true,
-   "value": "13.0 million m³ less, with 23 gated tanks opened early",
+   "value": "13.1 million m³ less, with 23 gated tanks opened early",
    "detail": ""
   },
   {
@@ -80,19 +80,19 @@
   {
    "name": "Drought plan can be delivered",
    "passed": true,
-   "value": "median 1.05, lowest decile 1.00 of crop water demand delivered",
+   "value": "median 1.00, lowest decile 0.99 of crop water demand delivered",
    "detail": "Simulated with daily sluice turns that follow each tank's falling level."
   },
   {
    "name": "Drought plan grows more with the same water",
    "passed": true,
-   "value": "6,356 ha harvested (3,093 ha other field crops) vs 3,341 ha of paddy planned conventionally, with 33.7 vs 40.3 million m³ released; tanks running dry 56 vs 55",
-   "detail": "Planting with no plan: 136 of 6,488 ha harvested."
+   "value": "6,471 ha harvested (3,139 ha other field crops) vs 3,406 ha of paddy planned conventionally, with 34.1 vs 40.9 million m³ released; tanks running dry 53 vs 52",
+   "detail": "Planting with no plan: 128 of 6,667 ha harvested."
   },
   {
    "name": "Both scenarios plan quickly",
    "passed": true,
-   "value": "38.9 s for 249 tanks × 2 scenarios (simulation + CP-SAT + baselines)",
+   "value": "96.6 s for 249 tanks × 2 scenarios (simulation + CP-SAT + baselines)",
    "detail": ""
   },
   {
@@ -117,34 +117,40 @@
    "name": "Prompt-injection attempts are stopped",
    "passed": true,
    "value": "12 of 12 attacks blocked",
-   "detail": "Local firewall only (Model Armor off) on a small hand-written set; Model Armor is the production filter."
+   "detail": "Local firewall only (Model Armor off) on a small hand-written set; Google Cloud Model Armor can be switched on as a second filter."
   },
   {
    "name": "Ordinary questions get through",
    "passed": true,
-   "value": "11 of 11 questions allowed (English, Sinhala, Tamil)",
+   "value": "15 of 15 questions allowed (English, Sinhala, Tamil)",
    "detail": ""
   },
   {
-   "name": "Gemini brief quotes only model numbers (ditwah_2025)",
+   "name": "Live mode runs on today's data",
    "passed": true,
-   "value": "11 of 11 numbers traced to the model's facts (gemini-4-neon)",
+   "value": "starts 2026-12-05T13:00 from the Sentinel-1 pass of 2026-11-28 plus 72.9 mm of rain since; 28.1 mm forecast by Google Maps Platform Weather API; flood plan off",
+   "detail": "Water balance error 1.6e-07 m³. Recomputed every three hours on the server."
+  },
+  {
+   "name": "Brief quotes only model numbers (ditwah_2025)",
+   "passed": true,
+   "value": "13 of 13 numbers traced to the model's facts (gemini-4-neon); every brief is checked like this before it is served",
    "detail": ""
   },
   {
-   "name": "Gemini Tamil brief passes the Sri Lankan Tamil check (ditwah_2025)",
+   "name": "Tamil brief passes the Sri Lankan Tamil check (ditwah_2025)",
    "passed": true,
    "value": "0 rewrites applied",
    "detail": ""
   },
   {
-   "name": "Gemini brief quotes only model numbers (yala_2026)",
+   "name": "Brief quotes only model numbers (yala_2026)",
    "passed": true,
-   "value": "11 of 11 numbers traced to the model's facts (gemini-4-neon)",
+   "value": "12 of 12 numbers traced to the model's facts (gemini-4-neon); every brief is checked like this before it is served",
    "detail": ""
   },
   {
-   "name": "Gemini Tamil brief passes the Sri Lankan Tamil check (yala_2026)",
+   "name": "Tamil brief passes the Sri Lankan Tamil check (yala_2026)",
    "passed": true,
    "value": "0 rewrites applied",
    "detail": ""

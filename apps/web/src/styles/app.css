@@ -154,6 +154,7 @@ a { color: var(--brand); }
 
 /* ---------- Floating panels over the map ---------- */
 .map-page { position: relative; overflow: hidden; }
+.map-host { position: absolute; inset: 0; }
 .map-canvas { position: absolute; inset: 0; background: #0d2a2e; }
 .map-fallback { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: #cfe3e3; }
 .float {
@@ -449,7 +450,9 @@ html, body { overflow-x: hidden; }
 .layers-pop .xs { padding: 0 4px; }
 
 /* ---------- Living map: rain, pulsing danger, live sensor ---------- */
-.rain-canvas { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+/* Explicit width/height: a canvas with only inset:0 takes its pixel size as its CSS size, and the overlay sets its
+   pixel size from its CSS size, so on a Retina screen it doubled every frame until Chrome painted it white. */
+.rain-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
 .pulse { position: relative; width: 14px; height: 14px; transform: translateY(50%); pointer-events: none; }
 .pulse::before, .pulse::after {
   content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--pulse, #ff4d4f);
@@ -519,3 +522,7 @@ html, body { overflow-x: hidden; }
 }
 @media (max-width: 900px) { .tour { bottom: auto; top: calc(var(--topbar-h) + 8px); } .tour p { font-size: 14px; } }
 @media (prefers-reduced-motion: reduce) { .tour-ring { transition: none; } }
+
+.map-refused { left: 50%; top: 40%; transform: translateX(-50%); padding: 14px 18px; max-width: min(460px, calc(100% - 32px)); font-weight: 600; z-index: 12; }
+
+.now-pill { display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: var(--risk-3); color: #fff; font-size: 11px; font-weight: 750; letter-spacing: 0.04em; vertical-align: 1px; }

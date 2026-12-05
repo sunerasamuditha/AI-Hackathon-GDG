@@ -33,7 +33,7 @@ from ellanga_hydrology.thirappane import (
     TOPOLOGICAL_ORDER,
     area_ha_to_storage_m3,
     orifice_discharge_m3s,
-    spill_volume_m3,
+    spill_volume_implicit_m3,
     storage_to_area_ha,
     storage_to_level_m,
 )
@@ -778,8 +778,9 @@ class CascadeHydrologyEngine:
 
                     v_rem = max(0.0, v_after_in - evap_actual - seep_actual)
 
-                    # 2. Ungated wana weir spill: exact weir recession over the sub-step, only above FSL
-                    spill_actual = spill_volume_m3(spec, v_rem, dt_sub)
+                    # 2. Ungated wana weir spill over the sub-step, only above FSL: backward Euler, so a small
+                    #    tank under steady inflow settles at its true equilibrium head at any sub-step length
+                    spill_actual = spill_volume_implicit_m3(spec, v_rem, dt_sub)
                     v_rem = max(0.0, v_rem - spill_actual)
 
                     # 3. Sorowwa / gated sluice release (respects hard Kattakaduwa dead-storage sill)

@@ -68,6 +68,18 @@ export interface AppConfig {
   features: { forecast: boolean; ai: boolean; earth_engine: boolean };
 }
 
+export interface LiveInfo {
+  now_local: string;
+  updated_utc: string;
+  radar_pass_utc: string | null;
+  spinup_hours: number | null;
+  rain_since_pass_mm: number | null;
+  forecast_source: string;
+  rain_next_72h_mm: number;
+  rain_next_10d_mm: number;
+  initial_sources: Record<string, number>;
+}
+
 export interface ScenarioSummary {
   key: string;
   title_en: string;
@@ -75,6 +87,7 @@ export interface ScenarioSummary {
   regime: Regime;
   start: string;
   hours: number;
+  live?: LiveInfo;
 }
 
 export interface FloodTank {
@@ -175,6 +188,7 @@ export interface ScenarioPayload {
   basin_rain_mm: number[];
   initial_sources: Record<string, number>;
   spinup?: { radar_pass_utc?: string; from?: string; hours?: number; basin_rain_mm?: number; median_fill_at_pass_pct?: number };
+  live?: LiveInfo | null;
   metrics: Record<string, number | string | null | Record<string, number>>;
   timing: TimingOption[];
   cascade_plans: Record<string, CascadePlan>;

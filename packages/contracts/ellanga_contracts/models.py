@@ -223,7 +223,8 @@ class CascadeOptimizationResult(BaseModel):
     """Complete deterministic OR-Tools CP-SAT verification output."""
 
     regime: RegimeMode
-    solver_status: Literal["OPTIMAL", "FEASIBLE", "INFEASIBLE"]
+    # UNKNOWN: the time limit ended before any plan; MODEL_INVALID: a bug, never a property of the storm
+    solver_status: Literal["OPTIMAL", "FEASIBLE", "INFEASIBLE", "UNKNOWN", "MODEL_INVALID"]
     solve_ms: float = Field(ge=0.0)
     actions: list[SluiceActionPlan]
     crew_dispatches: list[CrewDispatchAssignment] = Field(default_factory=list)

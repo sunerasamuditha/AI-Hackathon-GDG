@@ -38,7 +38,7 @@ from ellanga_optimizer.solver import (
     YALA_IRRIGATION_DAYS,
 )
 
-PLANNER_VERSION = "2.2.0"
+PLANNER_VERSION = "2.3.0"
 HEAVY_RAIN_24H_MM = 80.0
 RISK_CODE = {"nominal": 0, "watch": 1, "warning": 2, "critical": 3}
 FLOOD_CRITICAL_FREEBOARD_M = 0.25
@@ -78,10 +78,15 @@ def forecast_series(
 
 
 def forecast_trigger_hour(forecast: Sequence[float]) -> int | None:
-    """First hour T at which the 2-day-ahead forecast shows heavy rain in the window T+24..T+48."""
-    for t in range(len(forecast) - 48):
-        if sum(forecast[t + 24 : t + 48]) >= HEAVY_RAIN_24H_MM:
-            return t
+    """Hour to open the gates: 24 h before the first 24-hour window of heavy rain in the forecast.
+
+    Equivalent to the first hour T whose 2-day-ahead forecast shows heavy rain in T+24..T+48, except that
+    heavy rain starting within the next day (a storm already arriving) triggers at once (hour 0) instead of
+    being skipped in favour of a later storm.
+    """
+    for t0 in range(max(0, len(forecast) - 23)):
+        if sum(forecast[t0 : t0 + 24]) >= HEAVY_RAIN_24H_MM:
+            return max(0, t0 - 24)
     return None
 
 
@@ -163,6 +168,8 @@ def optimize_cascades(
                         "explanation_en": (
                             "Single small tank with an ungated spillway: "
                             "no coordination lever; warn the village."
+                            if regime == "maha_cyclone"
+                            else "Single tank: its own stored water sets the share it can cultivate."
                         ),
                     }
                 ],
@@ -172,20 +179,30 @@ def optimize_cascades(
         states = {tid: scenario.initial_states[tid] for tid in ids}
         rain = max(forecast_peak_24h.get(tid, 0.0) for tid in ids)
         t0 = time.perf_counter()
-        res: CascadeOptimizationResult = opt.optimize_cascade(
-            specs=specs,
-            states=states,
-            forecast_rain_24h_mm=rain,
-            regime=regime,  # type: ignore[arg-type]
-            available_crews=2,
-            season_losses_m3={tid: (season_losses_m3 or {}).get(tid, 0.0) for tid in ids},
+        kwargs: dict[str, Any] = {
+            "specs": specs,
+            "states": states,
+            "forecast_rain_24h_mm": rain,
+            "regime": regime,
+            "available_crews": 2,
+            "season_losses_m3": {tid: (season_losses_m3 or {}).get(tid, 0.0) for tid in ids},
             # The basin simulation routes spill and return flow between tanks but not channel transfers,
             # so the plan only counts water that the simulation will actually deliver.
-            allow_transfers=False,
-        )
+            "allow_transfers": False,
+        }
+        res: CascadeOptimizationResult = opt.optimize_cascade(**kwargs)
+        if res.solver_status == "UNKNOWN":  # out of time before any plan: once more with a larger budget
+            res = CascadeOptimizer(time_limit_s=4.0).optimize_cascade(**kwargs)
         actions = [a.model_dump() for a in res.actions]
         note = None
-        if res.solver_status not in ("OPTIMAL", "FEASIBLE"):
+        if res.solver_status in ("UNKNOWN", "MODEL_INVALID"):
+            # No plan found (not a proof that the storm is too big): change nothing, warn the villages
+            note = "No plan was found in time: gates stay as they are; warn the villages below these tanks."
+            for a in actions:
+                a.update(
+                    {"recommended_notch": 0, "advisory_mode": "spill_warning_only", "explanation_en": note}
+                )
+        elif res.solver_status not in ("OPTIMAL", "FEASIBLE"):
             # Physical limits exceeded (storm larger than any feasible schedule): release as much as the
             # gates physically allow and rely on warnings for ungated tanks.
             note = (
@@ -235,10 +252,42 @@ def _downsample(series: Sequence[float], every: int) -> list[float]:
     return [round(float(v), 4) for v in series[::every]]
 
 
-def flood_plan(registry: BasinRegistry, scenario: BasinScenario, step: int = 3) -> dict[str, Any]:
+def quiet_plans(registry: BasinRegistry) -> dict[str, dict[str, Any]]:
+    """Cascade plans for a day with no heavy rain ahead: no gate action, keep watching (no optimiser run)."""
+    note = "No heavy rain in the forecast: no gate action is needed."
+    return {
+        c["id"]: {
+            "solver_status": "NOT_NEEDED",
+            "note": note,
+            "solve_ms": 0.0,
+            "actions": [
+                {
+                    "tank_id": tid,
+                    "recommended_notch": 0,
+                    "max_notches": registry.specs[tid].sluice_notches,
+                    "advisory_mode": "monitor",
+                    "explanation_en": "No heavy rain in the forecast: usual operation, keep watching.",
+                }
+                for tid in c["tank_ids"]
+            ],
+            "crew_dispatches": [],
+        }
+        for c in registry.cascades
+    }
+
+
+def flood_plan(
+    registry: BasinRegistry,
+    scenario: BasinScenario,
+    step: int = 3,
+    forecast: Sequence[float] | None = None,
+    forecast_source: str | None = None,
+) -> dict[str, Any]:
+    """Flood plan for a scenario. `forecast` (basin-mean mm per hour) overrides the archived forecast; Live
+    mode passes today's forecast, which is also the scenario's rain, and names where it came from."""
     hours = scenario.hours
     heavy_start, heavy_end = heavy_rain_window(scenario.basin_rain_mm_hr)
-    fc = forecast_series(registry, scenario)
+    fc = list(forecast) if forecast is not None else forecast_series(registry, scenario)
     trigger = forecast_trigger_hour(fc) if fc else None
     if trigger is None and heavy_start is not None:
         trigger = max(0, heavy_start - 48)
@@ -254,7 +303,12 @@ def flood_plan(registry: BasinRegistry, scenario: BasinScenario, step: int = 3) 
     else:
         fc_peak = {tid: peak_24h(scenario.rainfall_mm_hr[tid]) for tid in registry.specs}
 
-    plans = optimize_cascades(registry, scenario, fc_peak, "maha_cyclone")
+    # No heavy rain ahead (Live mode on a quiet day): no gate opens, so there is nothing to optimise
+    plans = (
+        quiet_plans(registry)
+        if trigger is None
+        else optimize_cascades(registry, scenario, fc_peak, "maha_cyclone")
+    )
     notch_for: dict[TankId, int] = {}
     for p in plans.values():
         for a in p["actions"]:
@@ -274,7 +328,8 @@ def flood_plan(registry: BasinRegistry, scenario: BasinScenario, step: int = 3) 
 
     t0 = time.perf_counter()
     baseline = simulate(registry, scenario, {tid: 0 for tid in registry.order})
-    plan = simulate(registry, scenario, gate_schedule(trigger, close))
+    opened = gate_schedule(trigger, close)
+    plan = simulate(registry, scenario, opened) if any(any(v) for v in opened.values()) else baseline
     sim_ms = round((time.perf_counter() - t0) * 1000, 1)
 
     timing = []
@@ -345,9 +400,13 @@ def flood_plan(registry: BasinRegistry, scenario: BasinScenario, step: int = 3) 
     exposed = [tid for tid, v in tanks.items() if v["min_freeboard_base_m"] < 0.25]
     metrics = {
         "trigger_h": trigger,
-        "trigger_source": "archived 2-day-ahead forecast (Open-Meteo Previous Runs)"
-        if fc
-        else "assumed 48 h before heavy rain",
+        "trigger_source": (
+            f"today's forecast ({forecast_source or 'live weather forecast'})"
+            if forecast is not None
+            else "archived 2-day-ahead forecast (Open-Meteo Previous Runs)"
+            if fc
+            else "assumed 48 h before heavy rain"
+        ),
         "heavy_rain_start_h": heavy_start,
         "heavy_rain_end_h": heavy_end,
         "gates_close_h": close,
@@ -414,7 +473,8 @@ def adaptive_schedule(
 
     The sluice passes less water as the level falls, so each day uses the level from the previous
     simulation pass to pick the smallest notch that can meet the day's volume, and the number of open
-    hours. Fractional hours carry over to the next day so small tanks are not over-served by rounding.
+    hours. Rounding carries over both ways (a shortfall is added to the next day, a surplus taken off it),
+    so small tanks are neither over- nor under-served over the season.
     """
     sched = [0] * hours
     if target_m3s <= 0.0:
@@ -423,6 +483,8 @@ def adaptive_schedule(
     for day in range(math.ceil(hours / 24)):
         h0 = day * 24
         owed += target_m3s * 86_400.0
+        if owed <= 0.0:  # yesterday's rounding already delivered today's share
+            continue
         v = storages[min(h0, len(storages) - 1)]
         if v <= spec.dead_storage_m3 * 1.01:
             owed = 0.0  # nothing above the sill; the shortfall is real, not carried
@@ -437,7 +499,7 @@ def adaptive_schedule(
         if q <= 0.0:
             continue
         open_h = max(0, min(24, round(owed / (q * 3600.0))))
-        owed = max(0.0, owed - open_h * q * 3600.0)
+        owed -= open_h * q * 3600.0  # a surplus from rounding up is owed back the next day
         for h in range(h0, min(h0 + 24, hours)):
             if ((h - start_hour) % 24) < open_h:
                 sched[h] = notch
@@ -507,6 +569,13 @@ def drought_plan(registry: BasinRegistry, scenario: BasinScenario, step: int = 2
     for tid in list(frac):
         if frac[tid] * registry.specs[tid].command_ha < MIN_BLOCK_HA:
             frac[tid], ofc[tid] = 0.0, 0.0
+    # Every consumer (tank drawer, copilot tools) reads the final allocation from the cascade plans too
+    for p in plans.values():
+        for a in p["actions"]:
+            if a["tank_id"] in frac:
+                a["yala_bethma_fraction"] = round(frac[a["tank_id"]], 3)
+                a["ofc_switch_ha"] = round(ofc.get(a["tank_id"], 0.0), 1)
+                a["allocation_source"] = source.get(a["tank_id"], "water-budget")
 
     def target_q(tid: TankId, fraction: float, ofc_ha: float) -> float:
         spec = registry.specs[tid]

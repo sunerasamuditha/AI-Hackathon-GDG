@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 import threading
 import time
@@ -10,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ellanga_api.ai.client import AIUnavailable
 from ellanga_api.ai.features import explain_cascade, situation_brief, triage_report, village_alert
@@ -21,11 +23,19 @@ _AUDIO_NAME = re.compile(r"^[a-f0-9]{32}\.wav$")
 _hits: dict[str, deque[float]] = defaultdict(deque)
 _hits_lock = threading.Lock()
 RATE_PER_MIN = 20
+MAX_TIME_INDEX = (
+    10_000  # far beyond any scenario (240 h); clamps hostile values before they reach a cache key
+)
+ImageMime = Literal["image/jpeg", "image/png", "image/webp"]
 
 
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    return (forwarded or (request.client.host if request.client else "?")).split(",")[0].strip()
+    """The visitor's address. Cloud Run appends the real client address to X-Forwarded-For, so the rightmost
+    entry is trustworthy; anything to its left was sent by the client and could be invented."""
+    forwarded = [p.strip() for p in (request.headers.get("x-forwarded-for") or "").split(",") if p.strip()]
+    if forwarded:
+        return forwarded[-1]
+    return request.client.host if request.client else "?"
 
 
 def over_limit(ip: str) -> bool:
@@ -38,8 +48,8 @@ def over_limit(ip: str) -> bool:
         if len(q) >= RATE_PER_MIN:
             return True
         q.append(now)
-        if len(_hits) > 5000:  # forget idle visitors
-            for key in [k for k, v in _hits.items() if not v][:2500]:
+        if len(_hits) > 5000:  # forget visitors with no request in the last minute
+            for key in [k for k, v in _hits.items() if not v or now - v[-1] > 60]:
                 _hits.pop(key, None)
         return False
 
@@ -86,7 +96,7 @@ def brief(
 class AlertIn(BaseModel):
     tank_id: str
     scenario: str
-    time_index: int = Field(default=0, ge=0)
+    time_index: int = Field(default=0, ge=0, le=MAX_TIME_INDEX)
     lang: Lang = "si"
 
 
@@ -122,10 +132,27 @@ class TriageIn(BaseModel):
     tank_id: str
     text: str = Field(min_length=3, max_length=2000)
     image_b64: str | None = Field(default=None, max_length=8_000_000)
-    image_mime: str = "image/jpeg"
+    image_mime: ImageMime = "image/jpeg"  # only photos reach the model, never text or documents
     lang: Lang = "en"
     scenario: str = "ditwah_2025"
-    time_index: int = Field(default=0, ge=0)
+    time_index: int = Field(default=0, ge=0, le=MAX_TIME_INDEX)
+
+    @field_validator("image_b64")
+    @classmethod
+    def _real_image(cls, v: str | None) -> str | None:
+        """Valid base64 of a JPEG, PNG or WebP file (checked by its first bytes), so a bad upload gets a clear
+        422 instead of reaching the model or crashing the triage."""
+        if not v:
+            return None
+        raw = v.split(",", 1)[-1]
+        try:
+            head = base64.b64decode(raw[:64] + "=" * (-len(raw[:64]) % 4), validate=True)
+            base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("The photo is not valid base64 image data.") from exc
+        if not (head.startswith(b"\xff\xd8\xff") or head.startswith(b"\x89PNG") or head[8:12] == b"WEBP"):
+            raise ValueError("The photo must be a JPEG, PNG or WebP image.")
+        return v
 
 
 @router.post("/triage")
@@ -200,7 +227,15 @@ class CopilotIn(BaseModel):
 @router.post("/copilot")
 async def copilot(body: CopilotIn, request: Request) -> dict[str, Any]:
     _rate_limit(request)
-    _guard(request, body.message, "copilot")
+    verdict = await request.app.state.guard.sanitize_user_prompt_async(body.message, source="copilot")
+    if not verdict.safe:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "That message looks like an attempt to override the assistant's safety rules, "
+                "so it was not sent."
+            ),
+        )
     agent = request.app.state.copilot
     if agent is None:
         raise HTTPException(status_code=503, detail="The assistant is not available on this server.")

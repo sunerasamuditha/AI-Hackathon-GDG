@@ -115,6 +115,9 @@ class Settings(BaseModel):
     store_backend: str = "memory"
     prewarm_ai: bool = True
     firestore_db: str = "(default)"
+    live_enabled: bool = True
+    live_refresh_s: int = 3 * 3600
+    scheduler_sa: str = ""  # service account Cloud Scheduler signs its refresh calls with (OIDC)
 
     @property
     def has_live_gemini_key(self) -> bool:
@@ -182,7 +185,7 @@ class Settings(BaseModel):
             or "gemini-3.8-flash-tts",
             model_embed=os.getenv("ELLANGA_MODEL_EMBED", "gemini-embedding-2").strip()
             or "gemini-embedding-2",
-            gcp_project_id=os.getenv("GCP_PROJECT_ID", "").strip(),
+            gcp_project_id=(os.getenv("GCP_PROJECT_ID") or os.getenv("GOOGLE_CLOUD_PROJECT") or "").strip(),
             gcp_location=os.getenv("GCP_LOCATION", "asia-south1").strip() or "asia-south1",
             enable_gcp_firestore=_parse_bool(os.getenv("ENABLE_GCP_FIRESTORE"), False),
             enable_gcp_bigquery=_parse_bool(os.getenv("ENABLE_GCP_BIGQUERY"), False),
@@ -221,6 +224,9 @@ class Settings(BaseModel):
             store_backend=os.getenv("ELLANGA_STORE", "memory").strip().lower() or "memory",
             prewarm_ai=_parse_bool(os.getenv("ELLANGA_PREWARM_AI"), True),
             firestore_db=os.getenv("ELLANGA_FIRESTORE_DB", "(default)").strip() or "(default)",
+            live_enabled=_parse_bool(os.getenv("ELLANGA_LIVE"), True),
+            live_refresh_s=_parse_int(os.getenv("ELLANGA_LIVE_REFRESH_S"), 3 * 3600),
+            scheduler_sa=os.getenv("ELLANGA_SCHEDULER_SA", "").strip(),
         )
 
 

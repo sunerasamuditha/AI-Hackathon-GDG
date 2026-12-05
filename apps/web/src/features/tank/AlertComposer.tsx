@@ -17,17 +17,34 @@ interface AlertResponse {
 
 let lastAutoNonce = 0;
 
-/** Drafts a short village warning with Gemini, checks Sri Lankan Tamil wording, and voices it with Gemini TTS. */
+/** Drafts a short village warning with Gemini, checks Sri Lankan Tamil wording, and voices it with Gemini TTS.
+ * The drawer keys it by tank and scenario, so switching tanks starts a fresh warning. */
 export function AlertComposer({ tankId }: { tankId: string }) {
   const t = useT();
   const { scenarioKey, timeIndex, lang: uiLang } = useUi();
   const alertAuto = useUi((s) => s.alertAuto);
   const [lang, setLang] = useState<Lang>(uiLang === "en" ? "si" : uiLang);
   const autoplay = useRef(false);
+  const mounted = useRef(true);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  // One voice at a time, and silence when the drawer closes or another tank is chosen
+  const play = (url: string) => {
+    audio.current?.pause();
+    audio.current = new Audio(url);
+    void audio.current.play().catch(() => undefined);
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      audio.current?.pause();
+      audio.current = null;
+    };
+  }, []);
   const alert = useMutation({
     mutationFn: (l: Lang) => postJson<AlertResponse>("/api/alerts", { tank_id: tankId, scenario: scenarioKey, time_index: timeIndex, lang: l }),
     onSuccess: (data) => {
-      if (autoplay.current && data.audio_url) void new Audio(data.audio_url).play().catch(() => undefined);
+      if (mounted.current && autoplay.current && data.audio_url) play(data.audio_url);
       autoplay.current = false;
     },
   });
@@ -66,9 +83,17 @@ export function AlertComposer({ tankId }: { tankId: string }) {
           <p style={{ margin: 0 }}>{alert.data.text}</p>
           <div className="xs muted" style={{ marginTop: 6, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
             {alert.data.model && <span>{alert.data.model}</span>}
-            {alert.data.lang === "ta" && <span>{alert.data.lexical_audit_passed ? "✓ Sri Lankan Tamil wording" : "Tamil wording corrected"}</span>}
+            {alert.data.lang === "ta" && (
+              <span>
+                {!alert.data.lexical_audit_passed
+                  ? t("tank.alert.ta.review")
+                  : alert.data.rewrites.length > 0
+                    ? t("tank.alert.ta.fixed", { n: alert.data.rewrites.length })
+                    : t("tank.alert.ta.ok")}
+              </span>
+            )}
             {alert.data.audio_url && (
-              <button type="button" className="btn btn-sm" onClick={() => void new Audio(alert.data!.audio_url!).play()}>
+              <button type="button" className="btn btn-sm" onClick={() => play(alert.data!.audio_url!)}>
                 <Volume2 size={14} aria-hidden="true" /> {t("tank.alert.listen")}
               </button>
             )}

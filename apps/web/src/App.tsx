@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from "react";
 import { Route, Switch } from "wouter";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { TopBar } from "./components/TopBar";
 import { MapPage } from "./features/map/MapPage";
 import { useUi } from "./lib/store";
@@ -38,16 +39,28 @@ export function App() {
   return (
     <div className="app">
       <TopBar />
-      <Suspense fallback={<div className="page-inner muted">{t("common.loading")}</div>}>
-        <Switch>
-          <Route path="/plan" component={PlanPage} />
-          <Route path="/field" component={FieldApp} />
-          <Route path="/lab" component={LabPage} />
-          <Route component={MapPage} />
-        </Switch>
-        {copilotOpen && <CopilotPanel />}
-        {touring && <Tour />}
-      </Suspense>
+      <ErrorBoundary
+        fallback={(retry) => (
+          <div className="page-inner">
+            <p>{t("common.crashed")}</p>
+            <button type="button" className="btn" onClick={retry}>
+              {t("common.retry")}
+            </button>
+          </div>
+        )}
+      >
+        <Suspense fallback={<div className="page-inner muted">{t("common.loading")}</div>}>
+          <Switch>
+            <Route path="/plan" component={PlanPage} />
+            <Route path="/field" component={FieldApp} />
+            <Route path="/lab" component={LabPage} />
+            <Route component={MapPage} />
+          </Switch>
+        </Suspense>
+      </ErrorBoundary>
+      {/* Their own boundaries: loading the assistant or the tour must never hide the page underneath */}
+      <Suspense fallback={null}>{copilotOpen && <CopilotPanel />}</Suspense>
+      <Suspense fallback={null}>{touring && <Tour />}</Suspense>
     </div>
   );
 }

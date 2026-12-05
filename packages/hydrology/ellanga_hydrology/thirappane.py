@@ -360,3 +360,32 @@ def spill_volume_m3(spec: TankStaticSpec, storage_m3: float, dt_s: float) -> flo
     head1 = head0 / (1.0 + 0.5 * rate * math.sqrt(head0) * dt_s) ** 2
     left = max(0.0, (head1 - offset_m) * area_m2)
     return max(0.0, excess - left)
+
+
+def spill_volume_implicit_m3(spec: TankStaticSpec, storage_m3: float, dt_s: float) -> float:
+    """Spill volume over one step when the step's inflow arrives during the step (backward Euler).
+
+    `storage_m3` already holds the step's inflow. Solves x + C_w L dt (x/A + offset)^1.5 = excess for the
+    surplus x left above FSL at the end of the step, so the spill is the weir flow at the end-of-step level.
+    Unlike adding all the inflow first and letting it recede (spill_volume_m3), this reaches the true
+    equilibrium head under steady inflow at any step length: on a small tank with a large inflow the
+    split scheme reads the level after the recession and can understate the peak by tens of centimetres.
+    Mass is conserved exactly (spill = excess - x); the iteration is Newton on a convex increasing function,
+    started from the right of the root, so it converges monotonically in a few steps.
+    """
+    excess = storage_m3 - spec.capacity_m3
+    if excess <= 0.0 or dt_s <= 0.0 or spec.spill_width_m <= 0.0:
+        return 0.0
+    area_m2 = max(spec.fsl_area_ha * 10_000.0, 1.0)
+    offset_m = max(0.0, spec.max_depth_m - spec.spill_crest_m)
+    k = WEIR_COEFF_CW * spec.spill_width_m * dt_s
+    x = excess
+    for _ in range(40):
+        head = x / area_m2 + offset_m
+        g = x + k * head**1.5 - excess
+        if g <= 1e-7 * excess:
+            break
+        x = max(0.0, x - g / (1.0 + 1.5 * k * math.sqrt(head) / area_m2))
+        if x == 0.0:
+            break
+    return max(0.0, excess - x)

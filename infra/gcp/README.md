@@ -36,4 +36,19 @@ service URL, and prints it. Add `https://<service-url>/*` to the Maps browser ke
 ## Refreshing the data
 
 `make data` rebuilds the dataset, including the Earth Engine step (project registered for noncommercial use; a full
-run takes about 7 minutes and 3.6 EECU-hours). Then run `make evals-live` and redeploy.
+run takes about 10 minutes and under 10 EECU-hours). Then run `make evals-live` and redeploy.
+
+## Live mode refresh (Cloud Scheduler)
+
+Cloud Run gives a container CPU only while it serves a request, so Live mode rebuilds once at every container start
+and whenever someone opens it and it is more than three hours old (a few seconds). Cloud Scheduler also calls the
+protected refresh endpoint every three hours, so Live mode is fresh before anyone opens it. The app accepts only
+Google-signed OIDC tokens issued to the runtime service account for its own URL (`ELLANGA_SCHEDULER_SA`, set by
+`deploy.sh`); any other caller gets 401, and refreshes are at most one every five minutes.
+
+```bash
+bash infra/gcp/scheduler.sh            # creates or updates the job ellanga-live-refresh (asia-south1)
+gcloud scheduler jobs run ellanga-live-refresh --location=asia-south1   # trigger one refresh now
+```
+
+Cost: Cloud Scheduler gives three free jobs per billing account; this is one.

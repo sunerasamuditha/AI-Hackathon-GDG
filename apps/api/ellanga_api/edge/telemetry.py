@@ -214,6 +214,14 @@ class TankKalmanFilter:
         self._surge_streak: int = 0
         self._prev_moisture_pct: float | None = None
         self._last_ts_epoch_ms: int | None = None
+        # Rejected readings that agree with each other: after REACQUIRE_AFTER of them the level really moved
+        # (a sensor restart, a new mounting, a long outage) and the filter re-anchors instead of locking out.
+        self._glitch_streak: int = 0
+        self._last_rejected_m: float | None = None
+
+    REACQUIRE_AFTER = 3
+    RESET_AFTER_GAP_HR = 6.0
+    MAX_RISE_M_PER_HR = 0.5  # gate widens with the time since the last reading
 
     @property
     def initialized(self) -> bool:
@@ -238,6 +246,8 @@ class TankKalmanFilter:
         self._surge_streak = 0
         self._prev_moisture_pct = None
         self._last_ts_epoch_ms = None
+        self._glitch_streak = 0
+        self._last_rejected_m = None
 
     def update(
         self,
@@ -252,7 +262,12 @@ class TankKalmanFilter:
         z = float(measured_level_m)
         moisture = float(toe_moisture_pct)
 
+        if self._initialized and float(dt_hr) > self.RESET_AFTER_GAP_HR:
+            self._initialized = False  # a stale state and rate must not be projected across a long outage
+
         if not self._initialized:
+            self._glitch_streak = 0
+            self._last_rejected_m = None
             self._initialized = True
             self._h = z
             self._dh_dt = 0.0
@@ -297,8 +312,19 @@ class TankKalmanFilter:
 
         moisture_delta = moisture - self._prev_moisture_pct if self._prev_moisture_pct is not None else 0.0
 
-        # 3. Innovation gating: reject instantaneous physically impossible jumps (|r_k| > 0.25 m)
-        if abs(residual) > self.glitch_threshold_m:
+        # 3. Innovation gating: reject physically impossible jumps (more than 0.25 m, or more than the fastest
+        #    plausible rise over the time since the last reading), unless the jumps agree with each other
+        gate = max(self.glitch_threshold_m, self.MAX_RISE_M_PER_HR * dt)
+        if abs(residual) > gate:
+            agrees = (
+                self._last_rejected_m is not None
+                and abs(z - self._last_rejected_m) <= self.glitch_threshold_m
+            )
+            self._glitch_streak = self._glitch_streak + 1 if agrees else 1
+            self._last_rejected_m = z
+            if self._glitch_streak >= self.REACQUIRE_AFTER:
+                self._initialized = False  # the level really moved: re-anchor on it
+                return self.update(z, dt, toe_moisture_pct=moisture, rainfall_mm_hr=rainfall_mm_hr)
             # Predict-only propagation keeps state clean and avoids corrupting velocity estimate.
             self._h = h_pred
             self._dh_dt = dh_dt_pred
@@ -318,6 +344,9 @@ class TankKalmanFilter:
                 toe_moisture_pct=moisture,
                 moisture_delta_pct=round(moisture_delta, 4),
             )
+
+        self._glitch_streak = 0
+        self._last_rejected_m = None
 
         # 4. Kalman gain K = P_{k|k-1} H^T S^{-1}
         k0 = p00_pred / s_var

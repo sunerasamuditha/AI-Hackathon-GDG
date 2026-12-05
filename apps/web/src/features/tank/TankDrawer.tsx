@@ -154,7 +154,7 @@ export function TankDrawer({ registry, scenario, view, sensors }: { registry: Re
               )}
             </section>
             <div data-tour="alert">
-              <AlertComposer tankId={tank.id} />
+              <AlertComposer key={`${tank.id}-${scenarioKey}`} tankId={tank.id} />
             </div>
           </>
         )}
@@ -176,20 +176,39 @@ function PlanTab({ detail, flood }: { detail?: TankDetail; flood: boolean }) {
   const t = useT();
   const lang = useUi((s) => s.lang);
   if (!detail?.cascade_plan) return <p className="muted small">{t("common.loading")}</p>;
-  const a = detail.cascade_plan.action;
-  let text = t("tank.plan.warn");
-  if (a && flood && a.recommended_notch > 0) text = t("tank.plan.gate", { n: a.recommended_notch, max: a.max_notches });
-  if (a && !flood) text = t("tank.plan.bethma", { pct: fmtNumber(100 * (a.yala_bethma_fraction ?? 1), lang) });
+  const plan = detail.cascade_plan;
+  const a = plan.action;
+  // Quiet Live days: no heavy rain ahead, nothing to do but keep watching (never the cyclone warning)
+  const monitor = a?.advisory_mode === "monitor";
+  let text: string;
+  let tone = "";
+  if (flood) {
+    if (monitor) text = t("tank.plan.monitor");
+    else if (a && a.recommended_notch > 0) text = t("tank.plan.gate", { n: a.recommended_notch, max: a.max_notches });
+    else {
+      text = t("tank.plan.warn");
+      tone = "warn";
+    }
+  } else {
+    // The final allocation (after water budgets and the half-hectare rule), the same number as the Plan page
+    const frac = a?.yala_bethma_fraction ?? 1;
+    text = frac <= 0 ? t("tank.plan.bethma.none") : t("tank.plan.bethma", { pct: fmtNumber(100 * frac, lang) });
+    if (frac <= 0) tone = "warn";
+  }
+  const status = monitor ? "MONITOR" : (plan.solver_status ?? "NOT_NEEDED");
+  const statusKey = !flood && status === "NOT_NEEDED" ? "plan.status.NOT_NEEDED.drought" : `plan.status.${status}`;
+  const noteKey = status === "INFEASIBLE" ? "plan.note.infeasible" : status === "UNKNOWN" || status === "MODEL_INVALID" ? "plan.note.unknown" : null;
   return (
     <>
-      <div className={`callout ${flood && (!a || a.recommended_notch === 0) ? "warn" : ""}`}>{text}</div>
-      {detail.cascade_plan.note && <p className="small muted">{detail.cascade_plan.note}</p>}
-      {detail.cascade_plan.crew.map((c) => (
-        <div key={c.crew_id} className="callout">
-          {t("tank.plan.crew", { crew: c.crew_id, task: c.task_type.replace(/_/g, " "), eta: c.eta_minutes })}
-        </div>
-      ))}
-      <p className="xs muted">{t(`plan.status.${detail.cascade_plan.solver_status ?? "NOT_NEEDED"}` as MessageKey)}</p>
+      <div className={`callout ${tone}`}>{text}</div>
+      {noteKey && <p className="small muted">{t(noteKey as MessageKey)}</p>}
+      {!monitor &&
+        plan.crew.map((c) => (
+          <div key={c.crew_id} className="callout">
+            {t("tank.plan.crew", { crew: c.crew_id, task: c.task_type.replace(/_/g, " "), eta: c.eta_minutes })}
+          </div>
+        ))}
+      <p className="xs muted">{t(statusKey as MessageKey)}</p>
     </>
   );
 }
@@ -197,12 +216,13 @@ function PlanTab({ detail, flood }: { detail?: TankDetail; flood: boolean }) {
 function StartLevel({ detail }: { detail?: TankDetail }) {
   const t = useT();
   const lang = useUi((s) => s.lang);
+  const live = useUi((s) => s.scenarioKey === "live");
   const sc = detail?.scenario;
   if (!sc) return null;
   const when = sc.initial_observed_utc ? fmtDate(sc.initial_observed_utc.replace("Z", ":00Z"), lang) : "";
   const text =
     sc.initial_source === "satellite"
-      ? t("tank.start.satellite", { date: when })
+      ? t(live ? "tank.start.live" : "tank.start.satellite", { date: when })
       : sc.initial_source === "satellite_median"
         ? t("tank.start.median", { date: when })
         : t("tank.start.assumed");
@@ -305,8 +325,14 @@ function HistoryTab({ detail }: { detail?: TankDetail }) {
   );
 }
 
-function provClass(v: string): string {
-  return v.split(":")[0] ?? "estimated";
+const PROV_KINDS = ["measured", "derived", "estimated", "provisional", "satellite", "assumed"];
+
+/** "measured:OpenStreetMap polygon" -> ["measured", "OpenStreetMap polygon"]; a line without a known kind (the
+ * names note) keeps its whole text as the description under a neutral "Note" chip. */
+function provParts(v: string): [string, string] {
+  const i = v.indexOf(":");
+  const kind = i > 0 ? v.slice(0, i) : "";
+  return PROV_KINDS.includes(kind) ? [kind, v.slice(i + 1)] : ["note", v];
 }
 
 function DetailsTab({ detail, registry }: { detail?: TankDetail; registry: Registry }) {
@@ -385,14 +411,17 @@ function DetailsTab({ detail, registry }: { detail?: TankDetail; registry: Regis
       <section>
         <h3 className="section-title">{t("tank.provenance")}</h3>
         <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 6 }}>
-          {Object.entries(detail.provenance).map(([field, src]) => (
-            <li key={field} className="small" style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-              <span className={`chip ${provClass(src)}`}>{t(`prov.${provClass(src)}` as MessageKey)}</span>
-              <span>
-                <strong>{field.replace(/_/g, " ")}</strong> <span className="muted">{src.split(":").slice(1).join(":")}</span>
-              </span>
-            </li>
-          ))}
+          {Object.entries(detail.provenance).map(([field, src]) => {
+            const [kind, what] = provParts(src);
+            return (
+              <li key={field} className="small" style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
+                <span className={`chip ${kind}`}>{t(`prov.${kind}` as MessageKey)}</span>
+                <span>
+                  <strong>{field.replace(/_/g, " ")}</strong> <span className="muted">{what}</span>
+                </span>
+              </li>
+            );
+          })}
         </ul>
       </section>
       <p className="xs muted">

@@ -66,8 +66,10 @@ Ellanga replays two real events so you can see whether coordination would have h
   and, to decide when to act, only the forecast that existed at the time (archived). No hindsight.
 - **Yala drought, August–September 2026:** sixty-one dry days with real rain and evaporation.
 
-The **Live forecast** card on the map runs the same flood trigger on today's Google Weather forecast, so the
-same logic works on real days, not only on replays.
+**Live mode** (the first choice in the scenario list) runs the same model on today: every tank's level is estimated
+from the latest Sentinel-1 radar pass and the rain since, then the Google Weather forecast carries it ten days
+ahead, and the flood plan starts by itself if heavy rain is forecast. It is never more than three hours old: opening
+Live mode rebuilds it in a few seconds when it is older.
 
 ### Why a simulation?
 
@@ -108,8 +110,8 @@ estimated (see the **Details** tab of any tank).
 
 **Left panel (on a phone: the sheet at the bottom)**
 
-- **Scenario**: Cyclone Ditwah (Nov 2025) or Yala drought (Aug–Sep 2026). The line under it says what kind of
-  replay it is.
+- **Scenario**: *Live · today and the next 10 days*, Cyclone Ditwah (Nov 2025) or Yala drought (Aug–Sep 2026). The
+  line under it says what it is; for Live mode it names the radar pass, the forecast source and when it was updated.
 - **With Ellanga plan / Without coordination**: switches every number, colour and chart between the plan and
   what happens when each tank acts alone.
 - **What's happening**: a short situation brief written by Gemini 4 Neon from the model's numbers only. "Written
@@ -143,6 +145,13 @@ Every tank is a column on Google's 3D map: its height is how full the tank is, i
 Drainage paths glow where water is spilling. **Orbit** circles the selected tank (or the whole basin);
 **Whole basin** flies back to the overview. Click a column or a label to open that tank. Drag to rotate, scroll
 to zoom.
+
+**Live mode on the map**
+
+- The time bar starts at **Now** (red pill) and runs ten days ahead; the bars are the forecast rain.
+- The tiles show tanks at critical level and on warning at the chosen hour, the heaviest 24 hours in the forecast,
+  whether the **flood plan** is off or when it starts, and the rain since the radar pass.
+- Open any tank: its **Starting level** line says which radar pass it came from.
 
 **Time bar (bottom)**
 
@@ -187,6 +196,8 @@ each value came from (**Measured / Derived / Estimated / Provisional**), plus th
 ### Plan & approve page
 
 - **Scenario** picker (top right).
+- **Live**: *Today's plan*: whether heavy rain is forecast and, if so, when the flood plan starts; the forecast rain;
+  when it was last updated.
 - **Cyclone**: *When the plan starts* (the forecast trigger, the start of heavy rain and when gates close, over
   the rain chart) and *Opening gates earlier holds back more water* (what each timing option would hold back).
 - **Drought**: fields grown with the plan vs without coordination, other field crops in the plan, tanks that run
@@ -272,8 +283,8 @@ today's forecast · field reports · the sensor · Ask Ellanga · automatic chec
 **Explain and approve a cascade's plan.** Plan & approve → pick the cascade → Explain this plan → read →
 type your name and role → Approve.
 
-**Check today's forecast.** Map → left panel → Live forecast. "No day with 80 mm or more" means the flood plan
-stays off.
+**See today.** Map → scenario *Live · today and the next 10 days*. Drag the time bar to look ahead. The flood plan
+tile says *Off* when no day with 80 mm or more is forecast.
 
 **Report a problem with no signal.** Field app → pick the tank → describe → Send report. It waits on the phone
 and goes when signal returns.
@@ -295,21 +306,21 @@ See `docs/DEMO_SCRIPT.md` for a timed script and likely questions.
 | Number | Meaning |
 | --- | --- |
 | Tanks at critical level / on warning | Tanks within 25 cm / 50 cm of their bund top at the current hour |
-| Warning before danger | Median hours from the forecast trigger until a tank first reaches critical level (60 h). Tanks already in danger before the trigger (1) are counted separately |
-| Flood water held back | How much less water leaves the basin with the plan (13.0 million m³, about 2% of the storm's outflow). Gates cannot hold back a cyclone; warnings are the main benefit |
+| Warning before danger | Median hours from the forecast trigger until a tank first reaches critical level (60 h for the 46 tanks that do; shortest 49 h). A tank already in danger before the trigger would be counted separately (none in this replay) |
+| Flood water held back | How much less water leaves the basin with the plan (13.1 million m³, about 4% of the storm's outflow). Gates cannot hold back a cyclone; warnings are the main benefit |
 | 23 gated tanks opened early | Gated tanks the plan opens at the forecast trigger |
 | 347 mm | The heaviest 24 hours of basin-average rain |
 | 23 h before heavy rain | When the archived 2-day forecast triggered the plan (hour 35 of the replay) |
-| 159 of 194 | Tanks where the model and the Sentinel-1 radar pass of 2 December 2025 agree on full or not full |
+| 159 of 194 | Radar-sized tanks that the Sentinel-1 pass of 2 December 2025 shows full; the model has all 194 full (mean difference 9 points of fill) |
 
 **Yala drought (1 Aug – 30 Sep 2026)**
 
 | Number | Meaning |
 | --- | --- |
-| Fields that can be grown | Full-yield-equivalent hectares harvested with the plan (6,356 ha) vs conventional paddy planning (3,341 ha) |
-| Other field crops in the plan | Hectares switched from paddy to crops needing about a third of the water (3,093 ha) |
-| Tanks that run dry | Tanks reaching dead storage (56 with the plan, 55 without) |
-| Harvest with no plan | Planting what each tank appears to hold, ignoring losses: 136 ha harvested of 6,488 ha planted |
+| Fields that can be grown | Full-yield-equivalent hectares harvested with the plan (6,471 ha) vs conventional paddy planning (3,406 ha) |
+| Other field crops in the plan | Hectares switched from paddy to crops needing about a third of the water (3,139 ha) |
+| Tanks that run dry | Tanks reaching dead storage (53 with the plan, 52 without) |
+| Harvest with no plan | Planting what each tank appears to hold, ignoring losses: 128 ha harvested of 6,667 ha planted |
 
 Harvest follows the FAO-33 yield response to the water actually delivered by the simulation, and a crop fails
 if its tank runs dry before the last days.
@@ -345,10 +356,13 @@ One container on Cloud Run serves the web app, the REST API, the A2A agent and t
 4. `step04_local_names.py`: Sinhala and Tamil names (Gemini transliteration, flagged for review).
 5. `step05_earth_engine.py`: for every tank, MERIT Hydro D8 flow tracing (outlet, path, the tanks it passes),
    GLO-30 elevation, JRC occurrence, Open Buildings in a 250 m × 3 km corridor, Dynamic World land cover,
-   Sentinel-2 monthly water (MNDWI, Cloud Score+) and every Sentinel-1 pass (VV < −15.5 dB). A full run
-   takes about 7 minutes and about 3.6 EECU-hours, far within the Contributor tier's 1,000 a month.
+   Sentinel-2 monthly water (MNDWI, Cloud Score+) and every Sentinel-1 pass since October 2024 (VV < −15.5 dB).
+   Flow is traced on a grid 6 km wider than the study area, so edge tanks keep their paths. A full run takes
+   about 10 minutes and under 10 EECU-hours, far within the Contributor tier's 1,000 a month
+   (`--only topology` or `--only history` re-runs one part).
 6. `step06_build_registry.py`: receivers must be at least a quarter of the source tank's area (a reservoir's
-   spill runs down the river, not through a village tank); cascades are the connected chains; hydraulic
+   spill runs down the river, not through a village tank) and never a small tank whose outlet is a river beside
+   it; a tank's local catchment excludes the drainage of every tank whose water passes through it first; cascades are the connected chains; hydraulic
    parameters are estimated from size; every field carries its provenance.
 
 ### Water model (`packages/hydrology`)
@@ -393,7 +407,8 @@ first critical hour.
 | gemini-3.8-flash-tts | Spoken alerts |
 | gemini-decision-1 (Decisions API) | Calibrated bund-safety triage, when the API key has credit |
 
-Every prompt gets only facts computed by the model; outputs are JSON-schema structured; responses are cached by
+Every prompt gets only facts computed by the model; outputs are JSON-schema structured; every number in a brief is
+checked against the facts before it is served (one retry, then the app's own summary); responses are cached by
 prompt; there is a daily cap (`ELLANGA_AI_DAILY_CALLS`, default 1,500) and a per-visitor limit (20 a minute).
 A prompt-injection firewall (English, Sinhala, Tamil) screens free text; Model Armor can be switched on.
 Tamil output passes a Sri Lankan Tamil lexical linter (ஏரி → குளம், கலிங்கல் → வான், …).
@@ -413,7 +428,7 @@ curl -s https://ellanga-vqnlbkvnjq-el.a.run.app/.well-known/agent-card.json | he
 | --- | --- |
 | `GET /api/health`, `GET /api/config` | Status, integrations, models; public config |
 | `GET /api/registry`, `/api/geometry`, `/api/flows` | Tanks, outlines, drainage paths |
-| `GET /api/scenarios`, `/api/scenarios/{key}` | Scenario list and full results |
+| `GET /api/scenarios`, `/api/scenarios/{key}` | Scenario list and full results (`live` for Live mode) |
 | `GET /api/scenarios/{key}/cascades/{id}` | One cascade's facts |
 | `GET /api/tanks/{id}?scenario=` | One tank, its satellite history and its plan |
 | `GET /api/forecast` | Live Weather API forecast and flood trigger |
@@ -450,8 +465,23 @@ Configuration (environment): `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_CLOUD_PROJECT`
 `ELLANGA_STORE=firestore`, `ELLANGA_PUBLIC_URL`, `ELLANGA_AI_DAILY_CALLS`, `ELLANGA_PREWARM_AI`. On Cloud Run the
 keys come from Secret Manager and Gemini runs through the service account (no key in the container).
 
-**Refreshing the data before the finals:** `make data` (about 7 minutes, Earth Engine included), `make evals-live`,
-update any changed numbers in the README, then `make deploy`.
+**Do I need to refresh the data?** No. Live mode keeps itself current on Cloud Run: when someone opens it and it is
+more than three hours old, the server fetches today's weather and rebuilds it in a few seconds, and a background check
+with Earth Engine looks for new Sentinel-1 passes every 12 hours. (Cloud Run only gives a container CPU while it
+serves a request, which is why the rebuild happens when Live mode is opened rather than on a timer. An optional Cloud
+Scheduler job can call `POST /api/live/refresh` every three hours so it is also fresh before anyone opens it.) The two replays are fixed past events
+and never change.
+
+**If you want to rebuild everything anyway** (for example, after new tanks are mapped in OpenStreetMap), run these on
+your Mac, in the project folder, from a terminal. The heavy work runs in Google Cloud (Earth Engine, Vertex AI and
+Cloud Build); your laptop only sends the requests.
+
+1. Once: `gcloud auth login`, `gcloud auth application-default login`, `gcloud config set project axiomata-triathlon-26`,
+   then `make bootstrap`.
+2. `make data` (about 10 minutes: OpenStreetMap, names, weather and the Earth Engine step).
+3. `make evals-live` (a few minutes; a handful of Gemini calls). If a headline number changed, update it in `README.md`
+   and `docs/DEMO_SCRIPT.md`.
+4. `make deploy` (about 8 minutes: Cloud Build builds the container in Google Cloud and Cloud Run serves it).
 
 **Cost:** one always-warm Cloud Run instance is about US$1 a day; Gemini is cached and capped. After the
 finals: `gcloud run services update ellanga --min-instances=0 --region=asia-south1`.
@@ -468,7 +498,9 @@ determinism, the Tamil linter, the firewall and (with `--live`) Gemini grounding
 
 | Problem | What to do |
 | --- | --- |
-| The map is grey or says it needs a key | The Maps browser key must allow the site's address (Cloud Console → APIs & Services → Credentials). |
+| Live mode is missing from the list | It appears about a minute after the server starts (it fetches today's weather first). |
+| The map is grey or says it needs a key | The Maps browser key must allow the site's address (Cloud Console → APIs & Services → Credentials). The app says so when Google refuses the key. |
+| The map turns white | After an update, reload twice (or press Cmd+Shift+R once) so the browser drops the old offline copy. If the graphics driver drops the map, the app rebuilds it in a lighter mode by itself. |
 | 3D view says it cannot be shown | The browser needs WebGL 2; update it or use Chrome. The 2D map keeps working. |
 | An AI box says Gemini is unavailable | The daily cap may be reached or Vertex AI unreachable; the app shows fixed text instead and keeps working. |
 | Field triage says "offline safety rules" | No signal or no AI: the fixed rules still give an urgency; the report is kept and sent later. |

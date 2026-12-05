@@ -7,6 +7,7 @@ whether a number is measured, derived or estimated.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ RAW_DIR = DATA_DIR / "raw"
 BASIN_BBOX: tuple[float, float, float, float] = (80.38, 8.08, 80.66, 8.34)
 THIRAPPANE_VILLAGE = (8.21572, 80.52298)  # OSM node 2834994101
 
-GCP_PROJECT = "axiomata-triathlon-26"
+GCP_PROJECT = os.getenv("EE_PROJECT") or os.getenv("GOOGLE_CLOUD_PROJECT") or "axiomata-triathlon-26"
 USER_AGENT = "ellanga-basin-pipeline/2.0 (research prototype)"
 
 TO_UTM = Transformer.from_crs("EPSG:4326", "EPSG:32644", always_xy=True)

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { useConfig, useScenarios } from "../../lib/api";
-import { durationParts, fmtNumber, tankName, volumeParts, type Parts } from "../../lib/format";
+import { durationParts, fmtDate, fmtDateTime, fmtNumber, tankName, volumeParts, type Parts } from "../../lib/format";
 import { useT, type MessageKey } from "../../lib/i18n";
 import { useUi } from "../../lib/store";
 import type { Registry, RiskCode, ScenarioPayload } from "../../lib/types";
@@ -29,6 +29,30 @@ export function SituationPanel({ registry, scenario, view }: Props) {
   const kpis = useMemo(() => {
     type Kpi = { label: string; value: string; unit?: string; sub?: string; tone: string };
     const parts = (p: Parts) => ({ value: p.value, unit: p.unit });
+    if (scenario.key === "live") {
+      const live = scenario.live;
+      const trig = num(m.trigger_h);
+      const heavy = num(m.heavy_rain_start_h);
+      const at = (h: number) => fmtDateTime(new Date(new Date(`${scenario.start}:00+05:30`).getTime() + h * 3_600_000).toISOString(), lang);
+      const rows: Kpi[] = [
+        { label: t("kpi.critical"), value: fmtNumber(view.counts[3], lang), tone: view.counts[3] > 0 ? "alert" : "" },
+        { label: t("kpi.warning"), value: fmtNumber(view.counts[2], lang), tone: "" },
+        { label: t("kpi.live.peak"), value: fmtNumber(num(m.basin_peak_24h_mm), lang), unit: "mm", tone: "" },
+        trig === null
+          ? { label: t("kpi.live.plan"), value: t("kpi.live.plan.off"), sub: t("kpi.live.plan.off.sub", { mm: 80 }), tone: "good" }
+          : { label: t("kpi.live.plan"), value: at(trig), sub: heavy !== null ? t("kpi.live.plan.on.sub", { time: at(heavy) }) : undefined, tone: "alert" },
+      ];
+      if (live?.rain_since_pass_mm !== null && live?.rain_since_pass_mm !== undefined) {
+        rows.push({
+          label: t("kpi.live.since"),
+          value: fmtNumber(live.rain_since_pass_mm, lang),
+          unit: "mm",
+          sub: t("kpi.live.since.sub", { hours: fmtNumber(live.spinup_hours, lang) }),
+          tone: "",
+        });
+      }
+      return rows;
+    }
     if (flood) {
       // What the plan itself holds back (gates opened at the forecast trigger), not a what-if timing option
       const base = num(m.outflow_volume_base_m3);
@@ -76,13 +100,23 @@ export function SituationPanel({ registry, scenario, view }: Props) {
             {t("scenario.label")}
           </label>
           <select id="scenario-select" className="select block" value={scenarioKey} onChange={(e) => setScenario(e.target.value)}>
-            {(scenarios.data ?? []).map((s) => (
-              <option key={s.key} value={s.key}>
-                {t(`scenario.${s.key}` as MessageKey)}
-              </option>
-            ))}
+            {[...(scenarios.data ?? [])]
+              .sort((a, b) => Number(b.key === "live") - Number(a.key === "live"))
+              .map((s) => (
+                <option key={s.key} value={s.key}>
+                  {t(`scenario.${s.key}` as MessageKey)}
+                </option>
+              ))}
           </select>
-          <p className="scenario-hint">{t(`scenario.${scenarioKey}.hint` as MessageKey)}</p>
+          <p className="scenario-hint">
+            {scenario.key === "live" && scenario.live
+              ? t("scenario.live.hint", {
+                  date: scenario.live.radar_pass_utc ? fmtDate(scenario.live.radar_pass_utc, lang) : "—",
+                  source: scenario.live.forecast_source.replace("Google Maps Platform ", "Google "),
+                  time: fmtDateTime(scenario.live.updated_utc, lang),
+                })
+              : t(`scenario.${scenarioKey}.hint` as MessageKey)}
+          </p>
           <div className="segmented fill" role="group" aria-label={t("mode.hint")} data-tour="mode">
             <button type="button" aria-pressed={mode === "plan"} onClick={() => setMode("plan")}>
               {t("mode.plan")}

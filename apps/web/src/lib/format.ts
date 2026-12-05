@@ -44,8 +44,14 @@ export function hoursLabel(h: number | null | undefined, lang: Lang): string {
   return translate(lang, "unit.hours", { n: fmtNumber(h, lang, 0) });
 }
 
+/** A missing or malformed time shows a dash instead of throwing (Intl throws RangeError on an invalid Date). */
+function valid(d: Date): boolean {
+  return !Number.isNaN(d.getTime());
+}
+
 export function fmtDateTime(iso: string, lang: Lang): string {
   const d = new Date(iso.length <= 16 ? `${iso}:00+05:30` : iso);
+  if (!iso || !valid(d)) return "—";
   return new Intl.DateTimeFormat(LOCALES[lang], {
     day: "numeric",
     month: "short",
@@ -57,11 +63,14 @@ export function fmtDateTime(iso: string, lang: Lang): string {
 
 export function fmtDate(iso: string, lang: Lang): string {
   const d = new Date(iso.length === 10 ? `${iso}T12:00:00+05:30` : iso.length <= 16 ? `${iso}:00+05:30` : iso);
+  if (!iso || !valid(d)) return "—";
   return new Intl.DateTimeFormat(LOCALES[lang], { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Colombo" }).format(d);
 }
 
 export function fmtTime(iso: string, lang: Lang): string {
-  return new Intl.DateTimeFormat(LOCALES[lang], { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Colombo" }).format(new Date(iso));
+  const d = new Date(iso);
+  if (!iso || !valid(d)) return "—";
+  return new Intl.DateTimeFormat(LOCALES[lang], { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Colombo" }).format(d);
 }
 
 export function tankName(t: Pick<TankStatic, "name_en" | "name_si" | "name_ta">, lang: Lang): string {

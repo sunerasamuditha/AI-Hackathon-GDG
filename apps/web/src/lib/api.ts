@@ -30,26 +30,37 @@ export function postJson<T>(path: string, body: unknown): Promise<T> {
 }
 
 const STATIC = { staleTime: Infinity, gcTime: Infinity } as const;
+/** Live mode data is rebuilt at most every few hours; anything older than this is fetched again. */
+export const LIVE_STALE_MS = 10 * 60_000;
 
 export const useConfig = () => useQuery({ queryKey: ["config"], queryFn: () => getJson<AppConfig>("/api/config"), ...STATIC });
 export const useRegistry = () => useQuery({ queryKey: ["registry"], queryFn: () => getJson<Registry>("/api/registry"), ...STATIC });
 export const useGeometry = () =>
   useQuery({ queryKey: ["geometry"], queryFn: () => getJson<GeoJSON.FeatureCollection>("/api/geometry"), ...STATIC });
 export const useFlows = () => useQuery({ queryKey: ["flows"], queryFn: () => getJson<FlowCollection>("/api/flows"), ...STATIC });
+/** The replays never change; Live mode appears a little after the server starts and is refreshed every few hours. */
 export const useScenarios = () =>
   useQuery({
     queryKey: ["scenarios"],
     queryFn: () => getJson<{ scenarios: ScenarioSummary[] }>("/api/scenarios").then((r) => r.scenarios),
-    ...STATIC,
+    staleTime: 5 * 60_000,
+    refetchInterval: (q) => (q.state.data?.some((s) => s.key === "live") ? 15 * 60_000 : 20_000),
   });
 export const useScenario = (key: string) =>
-  useQuery({ queryKey: ["scenario", key], queryFn: () => getJson<ScenarioPayload>(`/api/scenarios/${key}`), ...STATIC });
+  useQuery({
+    queryKey: ["scenario", key],
+    queryFn: () => getJson<ScenarioPayload>(`/api/scenarios/${key}`),
+    // Live mode: retried quickly while the server builds it (2, 4, 8, 15 s), then refreshed every 15 minutes
+    ...(key === "live"
+      ? { staleTime: LIVE_STALE_MS, refetchInterval: 15 * 60_000, retry: 4, retryDelay: (n: number) => Math.min(15_000, 2_000 * 2 ** n) }
+      : STATIC),
+  });
 export const useTank = (id: string | null, scenario: string) =>
   useQuery({
     queryKey: ["tank", id, scenario],
     queryFn: () => getJson<TankDetail>(`/api/tanks/${id}?scenario=${scenario}`),
     enabled: Boolean(id),
-    staleTime: Infinity,
+    staleTime: scenario === "live" ? LIVE_STALE_MS : Infinity, // replays never change; Live mode does
   });
 export const useForecast = (enabled: boolean) =>
   useQuery({
@@ -119,7 +130,7 @@ export const useCascadeFacts = (scenario: string, cascadeId: string | null) =>
     queryKey: ["cascade-facts", scenario, cascadeId],
     queryFn: () => getJson<CascadeFacts>(`/api/scenarios/${scenario}/cascades/${cascadeId}`),
     enabled: Boolean(cascadeId),
-    staleTime: Infinity,
+    staleTime: scenario === "live" ? LIVE_STALE_MS : Infinity,
   });
 
 /** Signed sensor readings (ESP32 node or simulator), polled while a screen that shows them is open. */

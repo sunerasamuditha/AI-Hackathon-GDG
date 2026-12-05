@@ -8,8 +8,10 @@ app shows the model's own numbers instead.
 from __future__ import annotations
 
 import base64
+import binascii
 import datetime as dt
 import json
+import logging
 import time
 from typing import Any, Literal
 
@@ -39,6 +41,8 @@ VOCAB = (
     "In Sri Lankan Tamil use குளம் for tank, வான் for spillway, "
     "மதகு for sluice, குளக்கட்டு for bund, கிராம உத்தியோகத்தர் for Grama Niladhari; never use ஏரி, கலிங்கல் or VAO."
 )
+
+log = logging.getLogger("ellanga.ai")
 
 
 def _tamil_safe(text: str, lang: str, spoken: bool = False) -> tuple[str, bool, list[str]]:
@@ -84,12 +88,20 @@ def brief_facts(basin: BasinService, key: str) -> dict[str, Any]:
             "Hours count from the scenario start; "
             "trigger_h is when the 2-day forecast first showed heavy rain."
         )
+        if key == "live":
+            facts["live"] = basin.live_info
+            facts["hours_note"] = (
+                "This is LIVE: the start is now. Levels today are estimated from the latest Sentinel-1 "
+                "radar pass run forward on the rain since; rain ahead is today's forecast. trigger_h is null "
+                "when no heavy rain (80 mm in 24 h) is forecast, which means no gate action is needed. "
+                "Write in the present and future tense."
+            )
     else:
         worst = sorted(
             res["tanks"].items(),
             key=lambda kv: (
                 kv[1]["base"]["dead_storage_day"] is None,
-                kv[1]["base"]["dead_storage_day"] or 999,
+                999 if kv[1]["base"]["dead_storage_day"] is None else kv[1]["base"]["dead_storage_day"],
             ),
         )[:5]
         facts["first_to_run_dry_without_plan"] = [
@@ -99,6 +111,14 @@ def brief_facts(basin: BasinService, key: str) -> dict[str, Any]:
 
 
 def situation_brief(ai: GeminiService, basin: BasinService, key: str, lang: Lang) -> dict[str, Any]:
+    """A short brief written by Gemini from the model's facts only.
+
+    Every number in the brief is checked against the facts before it is served. If one does not match, Gemini
+    is asked once more with the offending numbers named; if the second draft still fails, no AI text is served
+    and the app shows its own summary built from the model's numbers.
+    """
+    from ellanga_api.ai.grounding import ungrounded
+
     facts = brief_facts(basin, key)
     system = (
         "You are Ellanga, decision support for Sri Lanka's village tank cascades. "
@@ -108,16 +128,32 @@ def situation_brief(ai: GeminiService, basin: BasinService, key: str, lang: Lang
         "Plain language, no jargon, no markdown. "
         f"Write in {LANG_NAMES[lang]}. {VOCAB}"
     )
-    out = ai.generate_json(
-        model=ai.settings.model_arbitrator,
-        system=system,
-        prompt=json.dumps(facts, ensure_ascii=False),
-        schema=BriefOut,
-        thinking="low",
-        temperature=0.2,
-        max_tokens=4000,
-        cache_key=f"brief|{key}|{lang}|{basin.fingerprint}",
-    )
+    prompt = json.dumps(facts, ensure_ascii=False)
+    bad: list[float] = []
+    for attempt in range(2):
+        named = ", ".join(f"{n:g}" for n in bad)
+        extra = (
+            ""
+            if attempt == 0
+            else f" Your previous draft used numbers that are not in the facts ({named}). "
+            "Use only numbers that appear in the facts."
+        )
+        out = ai.generate_json(
+            model=ai.settings.model_arbitrator,
+            system=system + extra,
+            prompt=prompt,
+            schema=BriefOut,
+            thinking="low",
+            temperature=0.2,
+            max_tokens=4000,
+            cache_key=f"brief|{key}|{lang}|{basin.fingerprint}|{attempt}",
+        )
+        bad = ungrounded(out.text + " " + " ".join(out.actions[:3]), facts)
+        if not bad:
+            break
+    if bad:
+        log.warning("Brief %s/%s quoted numbers not in the facts (%s); serving the summary", key, lang, bad)
+        return {"text": "", "actions": [], "model": None, "source": "template", "ungrounded": bad}
     text, passed, blocked = _tamil_safe(out.text, lang)
     actions = [_tamil_safe(a, lang)[0] for a in out.actions[:3]]
     return {
@@ -236,6 +272,14 @@ class TriageOut(BaseModel):
     )
 
 
+def _within_budget(ai: GeminiService) -> bool:
+    try:
+        ai._check_budget()
+    except Exception:  # over the daily cap: skip to the next tier (the rubric needs no model)
+        return False
+    return True
+
+
 def triage_report(
     ai: GeminiService,
     settings: Settings,
@@ -247,8 +291,9 @@ def triage_report(
     lang: Lang,
 ) -> dict[str, Any]:
     """Gemini Decisions API (calibrated) first, then Gemini 4 Hydrogen multimodal on Vertex, then a rubric."""
-    # 1. Gemini Decisions API (calibrated probabilities, Developer API key); paused 10 minutes after a refusal
-    if settings.gemini_api_key and time.time() >= _DECISIONS["paused_until"]:
+    # 1. Gemini Decisions API (calibrated probabilities, Developer API key); paused 10 minutes after a
+    #    refusal. It counts against the same daily AI budget as every other model call.
+    if settings.gemini_api_key and time.time() >= _DECISIONS["paused_until"] and _within_budget(ai):
         try:
             payload = build_decisions_payload(tank_id, text, image_b64, image_mime, current_fill_pct=fill_pct)
             t0 = time.perf_counter()
@@ -286,10 +331,11 @@ def triage_report(
 
         parts: list[Any] = []
         if image_b64:
-            raw = image_b64.split(",", 1)[-1]
-            parts.append(
-                types.Part.from_bytes(data=base64.b64decode(raw), mime_type=image_mime or "image/jpeg")
-            )
+            try:
+                photo = base64.b64decode(image_b64.split(",", 1)[-1], validate=True)
+                parts.append(types.Part.from_bytes(data=photo, mime_type=image_mime or "image/jpeg"))
+            except (binascii.Error, ValueError):
+                pass  # unreadable photo: triage the text alone
         level = "full and spilling over its spillway" if fill_pct >= 100 else f"{fill_pct:.0f}% full"
         parts.append(f"Tank: {tank_id}. The tank is {level}. Field report: {text}")
         system = (

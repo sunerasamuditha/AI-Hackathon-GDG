@@ -160,7 +160,8 @@ def spec_from_record(rec: Mapping[str, Any]) -> TankStaticSpec:
     )
 
 
-RADAR_KEYS = ("s1_ditwah", "s1_yala", "s1_recent")
+# s1_history: passes before the Ditwah replay; s1_live: passes fetched while the server runs
+RADAR_KEYS = ("s1_history", "s1_ditwah", "s1_yala", "s1_recent", "s1_live")
 RADAR_MIN_AREA_HA = 4.0  # about 400 Sentinel-1 pixels; smaller tanks are too noisy for radar
 COLOMBO = timedelta(hours=5, minutes=30)
 
@@ -168,37 +169,39 @@ COLOMBO = timedelta(hours=5, minutes=30)
 def radar_full_extent_ha(
     registry: BasinRegistry,
     tid: TankId,
-    exclude: tuple[str, str] | None = None,
+    before: str | None = None,
     keys: Sequence[str] = RADAR_KEYS,
 ) -> float | None:
     """The largest water area Sentinel-1 has seen for a tank: its full extent as radar sees it.
 
-    `exclude` = (start, end) local ISO times: passes inside a replay's own window are left out, so the storm
-    being replayed never sets its own reference.
+    `before` (local ISO time): only passes up to that hour count, so a replay sizes its tanks from what was
+    known before it starts and never from the flood it replays or anything after it. Capped at the mapped
+    water-spread area, so wet fields around an overflowing tank never set its "full" extent.
     """
     sat = registry.satellite or {}
     vals = [
         o["water_ha"]
         for k in keys
         for o in sat.get(k, {}).get(tid, [])
-        if exclude is None or not (exclude[0] <= _local_hour_after(o["time"]) <= exclude[1])
+        if before is None or _local_hour_after(o["time"]) <= before
     ]
-    best = max(vals, default=0.0)
+    best = min(max(vals, default=0.0), registry.specs[tid].fsl_area_ha)
     return best if best > 0 else None
 
 
 def observed_fill(
-    registry: BasinRegistry, tid: TankId, start: str, end: str, exclude: tuple[str, str] | None = None
+    registry: BasinRegistry, tid: TankId, start: str, end: str, before: str | None = None
 ) -> tuple[float, str] | None:
     """Latest radar-observed fill in [start, end): (water area / full radar extent, pass time in UTC).
 
     Dividing by the tank's own largest radar-seen extent cancels the steady biases of radar water mapping:
     floating plants read as dry land and wet fields beside a tank read as water. Tanks under
-    RADAR_MIN_AREA_HA return None. Only passes before `end` are used, so a replay never sees the future.
+    RADAR_MIN_AREA_HA return None. Only passes up to `before` (the replay start) are used, both for the
+    reading and for the full extent, so a replay never sees the future.
     """
     if not registry.satellite or registry.specs[tid].fsl_area_ha < RADAR_MIN_AREA_HA:
         return None
-    full = radar_full_extent_ha(registry, tid, exclude)
+    full = radar_full_extent_ha(registry, tid, before)
     if full is None:
         return None
     best: tuple[str, float] | None = None
@@ -228,9 +231,7 @@ def _initial_fractions(
     scenario's assumed fills are used. Returns fractions, sources, pass times and the common pass time.
     """
     sb, se = meta["satellite_before"]
-    t0 = datetime.fromisoformat(meta["start"])
-    window = (meta["start"], (t0 + timedelta(hours=int(meta["hours"]))).isoformat(timespec="minutes"))
-    observed = {tid: observed_fill(registry, tid, sb, se, window) for tid in registry.specs}
+    observed = {tid: observed_fill(registry, tid, sb, se, meta["start"]) for tid in registry.specs}
     seen = sorted(v[0] for v in observed.values() if v)
     median_seen = seen[len(seen) // 2] if len(seen) >= 10 else None
     passes = Counter(v[1] for v in observed.values() if v)
@@ -275,7 +276,15 @@ def _states_from_fractions(
 
 
 def build_scenario(registry: BasinRegistry, key: str) -> BasinScenario:
-    meta = SCENARIO_META[key]
+    return build_scenario_from_meta(registry, key, SCENARIO_META[key])
+
+
+def build_scenario_from_meta(registry: BasinRegistry, key: str, meta: Mapping[str, Any]) -> BasinScenario:
+    """A scenario from its description: weather window, start, length, regime and satellite window.
+
+    Used for the two replays (SCENARIO_META) and for Live mode, whose weather window ("live") holds the
+    rain since the last radar pass followed by today's forecast.
+    """
     start, hours, window = meta["start"], int(meta["hours"]), meta["window"]
     rain = registry.series_for(window, start, hours, "precipitation_mm")
     et0 = registry.series_for(window, start, hours, "et0_mm")
@@ -374,7 +383,7 @@ def simulate(
         dt_hours=1.0,
         evap_series_mm_hr={tid: scenario.et0_mm_hr[tid] for tid in ids},
         record_states=False,
-        substeps_high=4,
+        substeps_high=8,  # with the implicit spill step this is within ~2 cm of a 96-step reference
         substeps_low=1,
     )
 

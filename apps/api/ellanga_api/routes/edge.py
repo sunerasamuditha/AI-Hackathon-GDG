@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 router = APIRouter(prefix="/api/edge", tags=["edge"])
 _lock = threading.Lock()
+_readings_lock = threading.Lock()
 
 
 @router.post("/telemetry")
@@ -40,7 +41,8 @@ def telemetry(packet: SignedEdgeTelemetry, request: Request) -> dict[str, Any]:
         "classification": result.kalman.classification if result.kalman else None,
     }
     reading["received_utc"] = dt.datetime.now(dt.UTC).isoformat()
-    request.app.state.edge_readings.append(reading)
+    with _readings_lock:  # the sensor panel reads this buffer from other threads every few seconds
+        request.app.state.edge_readings.append(reading)
     request.app.state.store.save("edge_readings", {**reading, "at_utc": reading["received_utc"]})
     return {"accepted": True, "reason": result.reason, "reading": reading}
 
@@ -48,7 +50,9 @@ def telemetry(packet: SignedEdgeTelemetry, request: Request) -> dict[str, Any]:
 @router.get("/readings")
 def readings(request: Request, tank_id: str | None = None, limit: int = 120) -> dict[str, Any]:
     """Latest accepted readings, newest first, with a per-tank summary for the map and the sensor panel."""
-    items = [r for r in request.app.state.edge_readings if tank_id is None or r["tank_id"] == tank_id]
+    with _readings_lock:  # snapshot: iterating a deque while a reading is appended raises RuntimeError
+        snapshot = list(request.app.state.edge_readings)
+    items = [r for r in snapshot if tank_id is None or r["tank_id"] == tank_id]
     newest = list(reversed(items))[: max(1, min(limit, 500))]
     tanks: dict[str, dict[str, Any]] = {}
     for r in newest:

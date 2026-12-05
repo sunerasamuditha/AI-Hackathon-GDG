@@ -734,9 +734,12 @@ class CascadeOptimizer:
                 b_pct = model.NewIntVar(0, 100, f"bethma_pct_{tid}")
                 bethma_pct_vars[tid] = b_pct
 
-                # Link bethma_pct == round(100 * cult_d10 / cmd_d10)
-                model.Add(b_pct * cmd_d10 - 50 <= cult_d10 * 100)
-                model.Add(cult_d10 * 100 <= b_pct * cmd_d10 + 50)
+                # Link bethma_pct == round(100 * cult_d10 / cmd_d10): |b_pct * cmd - 100 * cult| <= cmd / 2
+                # always has an integer solution, so every cultivated area stays allowed (a fixed +-50 forbade
+                # most levels on large commands and let small ones report up to 25 points more than planted)
+                half = max(1, cmd_d10 // 2)
+                model.Add(b_pct * cmd_d10 - half <= cult_d10 * 100)
+                model.Add(cult_d10 * 100 <= b_pct * cmd_d10 + half)
 
                 # Gross consolidated seasonal water required (m^3)
                 g_vol = model.NewIntVar(0, max_possible_vol, f"gross_crop_vol_{tid}")
@@ -803,12 +806,14 @@ class CascadeOptimizer:
         status = solver.Solve(model)
         solve_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
-        if status == cp_model.OPTIMAL:
-            status_name = "OPTIMAL"
-        elif status == cp_model.FEASIBLE:
-            status_name = "FEASIBLE"
-        else:
-            status_name = "INFEASIBLE"
+        # Only a proof of infeasibility means the physics cannot be met; a timeout is reported as UNKNOWN so
+        # the planner never mistakes "no plan found in time" for "storm larger than any schedule".
+        status_name = {
+            cp_model.OPTIMAL: "OPTIMAL",
+            cp_model.FEASIBLE: "FEASIBLE",
+            cp_model.INFEASIBLE: "INFEASIBLE",
+            cp_model.MODEL_INVALID: "MODEL_INVALID",
+        }.get(status, "UNKNOWN")
 
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             return _CoreSolveOutput(

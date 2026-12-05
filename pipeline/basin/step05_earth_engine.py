@@ -8,10 +8,16 @@ For each OSM tank polygon this computes, with Earth Engine:
   - 40-year water occurrence (JRC Global Surface Water 1984-2021)
   - land cover in a 1 km ring (Dynamic World, 2026 dry-season mode)
   - measured water area time series: Sentinel-2 monthly (Cloud Score+ masked MNDWI) and every
-    Sentinel-1 radar pass (VV backscatter threshold) in the Cyclone Ditwah and Yala 2026 windows
+    Sentinel-1 radar pass (VV backscatter threshold) in the Cyclone Ditwah and Yala 2026 windows, plus a
+    pre-Ditwah history (Oct 2024 - Oct 2025) so replays size each tank's full extent from earlier passes only
+
+Flow paths are traced on a MERIT grid PAD_DEG wider than the study area, so tanks on its edge (Nuwara Wewa
+sits on the northern one) keep their downstream path and buildings corridor.
 
 Outputs: data/ee_features.json, data/satellite.json
-Run (after EE registration): uv run python pipeline/basin/step05_earth_engine.py
+Run (after EE registration): uv run python pipeline/basin/step05_earth_engine.py [--only topology|history]
+  --only topology   recompute topology and static metrics only (ee_features.json; satellite.json untouched)
+  --only history    add the pre-Ditwah Sentinel-1 history to satellite.json only
 """
 
 from __future__ import annotations
@@ -43,6 +49,8 @@ D8 = {
     64: (-1, 0),
     128: (-1, 1),
 }  # (drow, dcol)
+PAD_DEG = 0.06  # ~6.6 km margin around the study area for flow tracing (paths, corridors)
+HISTORY_WINDOW = ("2024-10-01", "2025-11-01")  # Sentinel-1 passes before the Ditwah replay
 CORRIDOR_KM = 3.0
 CORRIDOR_HALF_WIDTH_M = 250.0
 S1_WATER_VV_DB = -15.5
@@ -79,8 +87,9 @@ def _by_id(fc_info: dict[str, Any], keys: list[str]) -> dict[str, dict[str, Any]
 
 
 def merit_arrays() -> tuple[np.ndarray, np.ndarray, float, float, int, int]:
-    """Download MERIT Hydro flow direction and upstream area for the basin as numpy arrays."""
+    """Download MERIT Hydro flow direction and upstream area for the basin plus a PAD_DEG margin."""
     w, s, e, n = BASIN_BBOX
+    w, s, e, n = w - PAD_DEG, s - PAD_DEG, e + PAD_DEG, n + PAD_DEG
     width = int(math.ceil((e - w) / MERIT_SCALE_DEG))
     height = int(math.ceil((n - s) / MERIT_SCALE_DEG))
     img = ee.Image("MERIT/Hydro/v1_0_1").select(["dir", "upa"])
@@ -365,32 +374,46 @@ def s1_passes(features: list[dict[str, Any]], start: str, end: str) -> dict[str,
     return series
 
 
+def _static_payload(feats: list[dict[str, Any]], t0: float) -> dict[str, Any]:
+    topo = topology(feats)
+    print(f"topology: {sum(1 for t in topo.values() if t['downstream_id'])} tanks drain into another tank")
+    print(f"flow paths: {sum(1 for t in topo.values() if not t['flow_path'])} tanks without one")
+    metrics = static_metrics(feats, topo)
+    print(f"static metrics done (elevation, JRC, Open Buildings, Dynamic World) at {time.time() - t0:.0f} s")
+    return {
+        "generated_utc": dt.datetime.now(dt.UTC).isoformat(),
+        "datasets": {
+            "dem": "COPERNICUS/DEM/GLO30_2024_1",
+            "hydro": "MERIT/Hydro/v1_0_1",
+            "buildings": "GOOGLE/Research/open-buildings/v3/polygons",
+            "jrc": "JRC/GSW1_4/GlobalSurfaceWater",
+            "landcover": "GOOGLE/DYNAMICWORLD/V1",
+        },
+        "merit_window_pad_deg": PAD_DEG,
+        "tanks": {tid: {**topo[tid], **metrics.get(tid, {})} for tid in topo},
+    }
+
+
 def main() -> None:
+    only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
     ee.Initialize(project=GCP_PROJECT)
     t0 = time.time()
     today = dt.date.today().isoformat()
     recent_start = (dt.date.today() - dt.timedelta(days=60)).isoformat()
     fc = read_json(DATA_DIR / "tanks_named.geojson")
     feats = fc["features"]
-    print(f"Earth Engine analysis for {len(feats)} tanks")
-    topo = topology(feats)
-    print(f"topology: {sum(1 for t in topo.values() if t['downstream_id'])} tanks drain into another tank")
-    metrics = static_metrics(feats, topo)
-    print(f"static metrics done (elevation, JRC, Open Buildings, Dynamic World) at {time.time() - t0:.0f} s")
-    write_json(
-        DATA_DIR / "ee_features.json",
-        {
-            "generated_utc": dt.datetime.now(dt.UTC).isoformat(),
-            "datasets": {
-                "dem": "COPERNICUS/DEM/GLO30_2024_1",
-                "hydro": "MERIT/Hydro/v1_0_1",
-                "buildings": "GOOGLE/Research/open-buildings/v3/polygons",
-                "jrc": "JRC/GSW1_4/GlobalSurfaceWater",
-                "landcover": "GOOGLE/DYNAMICWORLD/V1",
-            },
-            "tanks": {tid: {**topo[tid], **metrics.get(tid, {})} for tid in topo},
-        },
-    )
+    print(f"Earth Engine analysis for {len(feats)} tanks" + (f" (only {only})" if only else ""))
+    if only in (None, "topology"):
+        write_json(DATA_DIR / "ee_features.json", _static_payload(feats, t0))
+        if only == "topology":
+            return
+    if only == "history":
+        sat = read_json(DATA_DIR / "satellite.json")
+        sat["s1_history"] = s1_passes(feats, *HISTORY_WINDOW)
+        sat["history_window"] = list(HISTORY_WINDOW)
+        write_json(DATA_DIR / "satellite.json", sat)
+        print(f"Sentinel-1 history written ({time.time() - t0:.0f} s)")
+        return
     sat = {
         "generated_utc": dt.datetime.now(dt.UTC).isoformat(),
         "method": {
@@ -404,6 +427,8 @@ def main() -> None:
             ),
         },
         "s2_monthly": s2_monthly(feats, "2024-01-01", (dt.date.today().replace(day=1)).isoformat()),
+        "s1_history": s1_passes(feats, *HISTORY_WINDOW),
+        "history_window": list(HISTORY_WINDOW),
         "s1_ditwah": s1_passes(feats, "2025-11-01", "2026-01-16"),
         "s1_yala": s1_passes(feats, "2026-07-01", "2026-10-16"),
         "s1_recent": s1_passes(feats, recent_start, today),

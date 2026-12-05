@@ -32,6 +32,7 @@ from ellanga_api.routes import basin as basin_routes
 from ellanga_api.routes import edge as edge_routes
 from ellanga_api.routes import geo as geo_routes
 from ellanga_api.routes import lab as lab_routes
+from ellanga_api.routes import live as live_routes
 from ellanga_api.security import ModelArmorGuard
 from ellanga_api.store import RecordStore
 
@@ -40,6 +41,8 @@ log = logging.getLogger("ellanga")
 for _noisy in ("httpx", "httpcore", "google_genai", "google.adk"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
+A2A_MAX_BODY = 64_000  # bytes: an A2A message is a few lines of text
+
 LANGUAGES = [
     {"code": "en", "label": "English"},
     {"code": "si", "label": "සිංහල"},
@@ -47,7 +50,7 @@ LANGUAGES = [
 ]
 
 
-def _build_agents(settings: Settings, ai: GeminiService) -> tuple[Any, Any, Any]:
+def _build_agents(settings: Settings, ai: GeminiService, guard: ModelArmorGuard) -> tuple[Any, Any, Any]:
     """The ADK copilot, its A2A server and the MCP server. Each is optional; failures are only logged."""
     copilot = a2a_app = mcp_app = None
     try:
@@ -60,7 +63,7 @@ def _build_agents(settings: Settings, ai: GeminiService) -> tuple[Any, Any, Any]
         try:
             from ellanga_api.ai.copilot import Copilot, build_a2a_app
 
-            copilot = Copilot(settings, ai)
+            copilot = Copilot(settings, ai, guard)
             a2a_app = build_a2a_app(copilot.agent, settings.a2a_base_url)
         except Exception:  # pragma: no cover - depends on installed ADK / A2A
             log.exception("ADK copilot or A2A server unavailable")
@@ -76,7 +79,32 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
         return geo_routes.get_forecast(settings, basin)
 
     ai_tools.bind(basin, forecast_fn if settings.weather_api_key else None)
-    copilot, a2a_app, mcp_app = _build_agents(settings, ai)
+    guard = ModelArmorGuard(settings)
+    copilot, a2a_app, mcp_app = _build_agents(settings, ai, guard)
+
+    def brief_live() -> None:
+        """After each live refresh, write the live brief once per language so visitors never wait."""
+        if not (ai.available and settings.prewarm_ai):
+            return
+        from ellanga_api.ai.features import situation_brief
+
+        for lang in ("en", "si", "ta"):
+            try:
+                situation_brief(ai, basin, "live", lang)
+            except Exception as exc:  # generated again on first request
+                log.warning("Live brief %s failed: %s", lang, exc)
+
+    live = None
+    if settings.live_enabled:
+        from ellanga_api.basin.live import LiveService
+
+        live = LiveService(
+            basin,
+            forecast_fn if settings.weather_api_key else None,
+            refresh_s=settings.live_refresh_s,
+            after_refresh=brief_live,
+            ee_project=settings.ee_project,
+        )
     sub_apps = [a for a in (a2a_app, mcp_app) if a is not None]
 
     def warm_all() -> None:
@@ -106,10 +134,19 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if warm:
             threading.Thread(target=warm_all, name="basin-warm", daemon=True).start()
+            if live is not None:
+                # Cloud Run gives full CPU while a container starts but throttles it between requests, so the
+                # first Live mode build happens here (at most 90 s); later ones come from the scheduler.
+                first = threading.Thread(target=live.refresh_all, name="live-first", daemon=True)
+                first.start()
+                first.join(timeout=90)
+                live.start(first_wait=live.refresh_s if live.status.get("state") == "ready" else 0.0)
         async with AsyncExitStack() as stack:
             for sub in sub_apps:  # mounted sub-apps do not get lifespan events on their own
                 await stack.enter_async_context(sub.router.lifespan_context(sub))
             yield
+        if live is not None:
+            live.stop()
 
     app = FastAPI(
         title="Ellanga — Anuradhapura tank cascades digital twin",
@@ -123,8 +160,9 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
     app.state.settings = settings
     app.state.basin = basin
     app.state.ai = ai
-    app.state.guard = ModelArmorGuard(settings)
+    app.state.guard = guard
     app.state.copilot = copilot
+    app.state.live = live
     app.state.store = RecordStore(settings)
     app.state.reports = app.state.store.recent("field_reports", 200)
     app.state.approvals = app.state.store.recent("approvals", 200)
@@ -139,7 +177,14 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
 
     @app.middleware("http")
     async def limit_agent_calls(request: Request, call_next: Any) -> Any:
-        """The A2A endpoint calls Gemini too, so it shares the per-visitor AI rate limit."""
+        """The A2A endpoint calls Gemini too: same per-visitor AI rate limit, plus a body size cap."""
+        if request.method == "POST" and request.url.path.startswith("/a2a"):
+            try:
+                size = int(request.headers.get("content-length") or 0)
+            except ValueError:
+                size = 0
+            if size > A2A_MAX_BODY:
+                return JSONResponse(status_code=413, content={"detail": "Message too large."})
         if (
             request.method == "POST"
             and request.url.path.startswith("/a2a")
@@ -177,7 +222,7 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
                 "weather": bool(settings.weather_api_key),
                 "earth_engine": bool(reg["earth_engine"]),
                 "decisions_api_key": bool(settings.gemini_api_key),
-                "model_armor": settings.enable_model_armor,
+                "model_armor": settings.enable_model_armor and settings.has_gcp_project,
                 "records": app.state.store.kind,
             },
             "agents": {
@@ -191,6 +236,7 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
                 "decisions": settings.model_decision,
                 "tts": settings.model_tts,
             },
+            "live": app.state.live.status if app.state.live is not None else {"state": "off"},
         }
 
     @app.get("/api/config", tags=["meta"])
@@ -213,6 +259,7 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
     app.include_router(geo_routes.router)
     app.include_router(ai_routes.router)
     app.include_router(lab_routes.router)
+    app.include_router(live_routes.router)
     app.include_router(edge_routes.router)
 
     if a2a_app is not None:
@@ -237,8 +284,12 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
                 return RedirectResponse(f"/{full_path}/", status_code=307)
             if full_path.startswith(("api/", "a2a/", "mcp/", ".well-known/")):
                 raise HTTPException(status_code=404, detail="No such endpoint.")
-            candidate = (web_dist / full_path).resolve()
-            if full_path and candidate.is_file() and web_dist.resolve() in candidate.parents:
+            try:
+                candidate = (web_dist / full_path).resolve()
+                found = bool(full_path) and candidate.is_file() and web_dist.resolve() in candidate.parents
+            except (OSError, ValueError):  # e.g. a NUL byte in the path
+                found = False
+            if found:
                 return FileResponse(str(candidate))
             return FileResponse(str(web_dist / "index.html"))
 

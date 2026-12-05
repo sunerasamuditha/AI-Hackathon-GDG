@@ -53,7 +53,7 @@ data:
 	uv run python pipeline/basin/step02_names.py
 	uv run python pipeline/basin/step03_weather.py
 	uv run python pipeline/basin/step04_local_names.py
-	-uv run python pipeline/basin/step05_earth_engine.py
+	uv run python pipeline/basin/step05_earth_engine.py || echo "WARNING: the Earth Engine step failed; step 6 reuses the existing ee_features.json and satellite.json"
 	uv run python pipeline/basin/step06_build_registry.py
 
 # Signed water-level readings exactly like the ESP32 node, for the live sensor panel (local server by default)

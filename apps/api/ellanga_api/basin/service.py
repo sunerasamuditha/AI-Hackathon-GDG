@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -86,11 +88,14 @@ class BasinService:
         self.registry = BasinRegistry.load(data_dir)
         self._scenarios: dict[str, BasinScenario] = {}
         self._results: dict[str, dict[str, Any]] = {}
+        self._live: dict[str, Any] | None = None  # Live mode: set by LiveService every few hours
         self._lock = threading.Lock()
+        self._key_locks: dict[str, threading.Lock] = {}
         self.fingerprint = self._fingerprint()
 
     def _fingerprint(self) -> str:
         """Hash of the data files and of the model code, so a change to either recomputes the plans."""
+        import ellanga_contracts.models as cm
         import ellanga_hydrology.basin as hb
         import ellanga_hydrology.engine as he
         import ellanga_hydrology.thirappane as ht
@@ -102,13 +107,36 @@ class BasinService:
         for name in sorted(p.name for p in self.data_dir.glob("*.json")):
             h.update(name.encode())
             h.update((self.data_dir / name).read_bytes())
-        for mod in (planning, hb, he, ht, os_):
+        for mod in (planning, hb, he, ht, os_, cm):
             h.update(Path(mod.__file__ or "").read_bytes())
         return h.hexdigest()[:12]
 
     # ---- scenarios ---------------------------------------------------------------------------------
 
+    # ---- live mode ---------------------------------------------------------------------------------------
+
+    LIVE_NOT_READY = (
+        "Live mode is still being prepared: it needs today's weather and the latest radar data. "
+        "Try again in a minute."
+    )
+
+    def set_live(self, scenario: BasinScenario, result: dict[str, Any], info: dict[str, Any]) -> None:
+        with self._lock:
+            self._live = {"scenario": scenario, "result": result, "info": info}
+
+    @property
+    def live_info(self) -> dict[str, Any] | None:
+        live = self._live
+        return live["info"] if live else None
+
+    # ---- scenarios ---------------------------------------------------------------------------------
+
     def scenario(self, key: str) -> BasinScenario:
+        if key == "live":
+            live = self._live
+            if live is None:
+                raise KeyError(self.LIVE_NOT_READY)
+            return live["scenario"]
         if key not in SCENARIO_META:
             raise KeyError(f"Unknown scenario '{key}'. Choose one of: {', '.join(SCENARIO_META)}")
         with self._lock:
@@ -117,28 +145,46 @@ class BasinService:
             return self._scenarios[key]
 
     def result(self, key: str) -> dict[str, Any]:
+        if key == "live":
+            live = self._live
+            if live is None:
+                raise KeyError(self.LIVE_NOT_READY)
+            return live["result"]
         sc = self.scenario(key)
         with self._lock:
             if key in self._results:
                 return self._results[key]
-        cache = self.cache_dir / f"plan-{key}-{self.fingerprint}.json"
-        if cache.is_file():
-            data = json.loads(cache.read_text(encoding="utf-8"))
-        else:
-            log.info("computing basin plan for %s (%d tanks)", key, len(self.registry.specs))
-            data = (
-                flood_plan(self.registry, sc)
-                if sc.regime == "maha_cyclone"
-                else drought_plan(self.registry, sc)
-            )
-            try:
-                self.cache_dir.mkdir(parents=True, exist_ok=True)
-                cache.write_text(json.dumps(data), encoding="utf-8")
-            except OSError:
-                log.warning("could not write plan cache %s", cache)
-        with self._lock:
-            self._results[key] = data
-        return data
+            key_lock = self._key_locks.setdefault(key, threading.Lock())
+        with key_lock:  # one computation per scenario: concurrent first requests wait for it
+            with self._lock:
+                if key in self._results:
+                    return self._results[key]
+            cache = self.cache_dir / f"plan-{key}-{self.fingerprint}.json"
+            data = None
+            if cache.is_file():
+                try:
+                    data = json.loads(cache.read_text(encoding="utf-8"))
+                except (OSError, ValueError):  # half-written or corrupt: compute it again
+                    log.warning("plan cache %s unreadable; recomputing", cache)
+            if data is None:
+                log.info("computing basin plan for %s (%d tanks)", key, len(self.registry.specs))
+                data = (
+                    flood_plan(self.registry, sc)
+                    if sc.regime == "maha_cyclone"
+                    else drought_plan(self.registry, sc)
+                )
+                try:  # write beside the target, then rename: readers never see a partial file
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
+                    with tempfile.NamedTemporaryFile(
+                        "w", encoding="utf-8", dir=self.cache_dir, suffix=".tmp", delete=False
+                    ) as fh:
+                        json.dump(data, fh)
+                    os.replace(fh.name, cache)
+                except OSError:
+                    log.warning("could not write plan cache %s", cache)
+            with self._lock:
+                self._results[key] = data
+            return data
 
     def warm(self) -> None:
         for key in SCENARIO_META:
@@ -201,7 +247,7 @@ class BasinService:
         }
 
     def scenarios_list(self) -> list[dict[str, Any]]:
-        return [
+        out = [
             {
                 "key": k,
                 "title_en": m["title_en"],
@@ -212,6 +258,21 @@ class BasinService:
             }
             for k, m in SCENARIO_META.items()
         ]
+        live = self._live
+        if live is not None:
+            sc = live["scenario"]
+            out.append(
+                {
+                    "key": "live",
+                    "title_en": sc.title_en,
+                    "summary_en": sc.summary_en,
+                    "regime": sc.regime,
+                    "start": sc.start_iso,
+                    "hours": sc.hours,
+                    "live": live["info"],
+                }
+            )
+        return out
 
     def scenario_payload(self, key: str) -> dict[str, Any]:
         sc = self.scenario(key)
@@ -233,6 +294,7 @@ class BasinService:
                 for s in set(sc.initial_source.values())
             },
             "spinup": sc.spinup,
+            "live": self.live_info if key == "live" else None,
             "metrics": res["metrics"],
             "timing": res.get("timing", []),
             "cascade_plans": res["cascade_plans"],
@@ -250,7 +312,8 @@ class BasinService:
             "s2_monthly": sat.get("s2_monthly", {}).get(tid, []),
             "s1_ditwah": sat.get("s1_ditwah", {}).get(tid, []),
             "s1_yala": sat.get("s1_yala", {}).get(tid, []),
-            "s1_recent": sat.get("s1_recent", {}).get(tid, []),
+            # passes from the dataset, plus any fetched from Earth Engine while the server runs
+            "s1_recent": sat.get("s1_recent", {}).get(tid, []) + sat.get("s1_live", {}).get(tid, []),
         }
         if key:
             res = self.result(key)

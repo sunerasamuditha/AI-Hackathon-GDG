@@ -126,19 +126,19 @@ _INDIAN_TO_SL_TAMIL_RULES: list[tuple[re.Pattern[str], str, tuple[str, ...], str
     ),
     # Farmer Organization (Govi Samithiya)
     (
-        re.compile(_TA_LEFT + r"விவசாய(?:ச்|கள்)?\s+சங்கத்திற்கு" + _TA_RIGHT),
+        re.compile(_TA_LEFT + r"விவசாய(?:ச்|கள்|ிகள்|ி)?\s+சங்கத்திற்கு" + _TA_RIGHT),
         "கமக்காரர் அமைப்புக்கு",
         ("விவசாய சங்கம்",),
         "Indian farmer association -> Sri Lankan Kamakkarar Amaippu",
     ),
     (
-        re.compile(_TA_LEFT + r"விவசாய(?:ச்|கள்)?\s+சங்கத்தின்" + _TA_RIGHT),
+        re.compile(_TA_LEFT + r"விவசாய(?:ச்|கள்|ிகள்|ி)?\s+சங்கத்தின்" + _TA_RIGHT),
         "கமக்காரர் அமைப்பின்",
         ("விவசாய சங்கம்",),
         "Indian farmer association -> Sri Lankan Kamakkarar Amaippu",
     ),
     (
-        re.compile(_TA_LEFT + r"விவசாய(?:ச்|கள்)?\s+சங்கம்" + _TA_RIGHT),
+        re.compile(_TA_LEFT + r"விவசாய(?:ச்|கள்|ிகள்|ி)?\s+சங்கம்" + _TA_RIGHT),
         "கமக்காரர் அமைப்பு",
         ("விவசாய சங்கம்",),
         "Indian farmer association -> Sri Lankan Kamakkarar Amaippu",
@@ -182,6 +182,48 @@ _INDIAN_TO_SL_TAMIL_RULES: list[tuple[re.Pattern[str], str, tuple[str, ...], str
     ),
     # Village tank (Eri -> Kulam)
     (
+        re.compile(_TA_LEFT + r"ஏரியிலிருந்து" + _TA_RIGHT),
+        "குளத்திலிருந்து",
+        ("ஏரி",),
+        "Indian Eri -> Sri Lankan Kulam",
+    ),
+    (
+        re.compile(_TA_LEFT + r"ஏரிகளில்" + _TA_RIGHT),
+        "குளங்களில்",
+        ("ஏரி",),
+        "Indian Eri -> Sri Lankan Kulam",
+    ),
+    (
+        re.compile(_TA_LEFT + r"ஏரிகளின்" + _TA_RIGHT),
+        "குளங்களின்",
+        ("ஏரி",),
+        "Indian Eri -> Sri Lankan Kulam",
+    ),
+    (
+        re.compile(_TA_LEFT + r"ஏரிகளை" + _TA_RIGHT),
+        "குளங்களை",
+        ("ஏரி",),
+        "Indian Eri -> Sri Lankan Kulam",
+    ),
+    (
+        re.compile(_TA_LEFT + r"ஏரிகளுக்கு" + _TA_RIGHT),
+        "குளங்களுக்கு",
+        ("ஏரி",),
+        "Indian Eri -> Sri Lankan Kulam",
+    ),
+    (
+        re.compile(_TA_LEFT + r"ஏரியிலும்" + _TA_RIGHT),
+        "குளத்திலும்",
+        ("ஏரி",),
+        "Indian Eri -> Sri Lankan Kulam",
+    ),
+    (
+        re.compile(_TA_LEFT + r"ஏரியும்" + _TA_RIGHT),
+        "குளமும்",
+        ("ஏரி",),
+        "Indian Eri -> Sri Lankan Kulam",
+    ),
+    (
         re.compile(_TA_LEFT + r"ஏரியில்" + _TA_RIGHT),
         "குளத்தில்",
         ("ஏரி",),
@@ -217,32 +259,25 @@ _INDIAN_TO_SL_TAMIL_RULES: list[tuple[re.Pattern[str], str, tuple[str, ...], str
         ("ஏரி",),
         "Indian Eri -> Sri Lankan Kulam",
     ),
-    # Standalone tank bund (Karai -> Kulakkattu)
-    (
-        re.compile(_TA_LEFT + r"கரையில்" + _TA_RIGHT),
-        "குளக்கட்டில்",
-        ("கரை",),
-        "Bund -> Sri Lankan Kulakkattu",
-    ),
-    (
-        re.compile(_TA_LEFT + r"கரையின்" + _TA_RIGHT),
-        "குளக்கட்டின்",
-        ("கரை",),
-        "Bund -> Sri Lankan Kulakkattu",
-    ),
-    (
-        re.compile(_TA_LEFT + r"கரையை" + _TA_RIGHT),
-        "குளக்கட்டை",
-        ("கரை",),
-        "Bund -> Sri Lankan Kulakkattu",
-    ),
-    (
-        re.compile(_TA_LEFT + r"கரை" + _TA_RIGHT),
-        "குளக்கட்டு",
-        ("கரை",),
-        "Bund -> Sri Lankan Kulakkattu",
-    ),
     # Spillway (Kalingal / Marukal -> Vaan)
+    (
+        re.compile(_TA_LEFT + r"கலிங்கலிலிருந்து" + _TA_RIGHT),
+        "வானிலிருந்து",
+        ("கலிங்கல்",),
+        "Indian Kalingal spillway -> Sri Lankan Vaan",
+    ),
+    (
+        re.compile(_TA_LEFT + r"கலிங்கலின்" + _TA_RIGHT),
+        "வானின்",
+        ("கலிங்கல்",),
+        "Indian Kalingal spillway -> Sri Lankan Vaan",
+    ),
+    (
+        re.compile(_TA_LEFT + r"கலிங்கலை" + _TA_RIGHT),
+        "வானை",
+        ("கலிங்கல்",),
+        "Indian Kalingal spillway -> Sri Lankan Vaan",
+    ),
     (
         re.compile(_TA_LEFT + r"கலிங்கலில்" + _TA_RIGHT),
         "வானில்",
@@ -275,6 +310,12 @@ _INDIAN_TO_SL_TAMIL_RULES: list[tuple[re.Pattern[str], str, tuple[str, ...], str
         "Indian Kuruvai season -> Sri Lankan Sirupogam (Yala)",
     ),
     (
+        re.compile(_TA_LEFT + r"குறுவையில்" + _TA_RIGHT),
+        "சிறுபோகத்தில்",
+        ("குறுவை",),
+        "Indian Kuruvai season -> Sri Lankan Sirupogam (Yala)",
+    ),
+    (
         re.compile(_TA_LEFT + r"குறுவை" + _TA_RIGHT),
         "சிறுபோகம்",
         ("குறுவை",),
@@ -286,9 +327,16 @@ _INDIAN_TO_SL_TAMIL_RULES: list[tuple[re.Pattern[str], str, tuple[str, ...], str
         ("சம்பா",),
         "Indian Samba season -> Sri Lankan Perumpogam (Maha)",
     ),
+    # Inflected season phrases ("சம்பா பருவத்திற்கு"): rewrite the season name, keep the noun and its ending
     (
-        re.compile(r"(?<!கீரி\s)" + _TA_LEFT + r"சம்பா" + _TA_RIGHT),
-        "பெரும்போகம்",
+        re.compile(_TA_LEFT + r"சம்பா(?=\s*சாகுபடி)"),
+        "பெரும்போகச்",
+        ("சம்பா",),
+        "Indian Samba season -> Sri Lankan Perumpogam (Maha)",
+    ),
+    (
+        re.compile(_TA_LEFT + r"சம்பா(?=\s*(?:பருவ|போக))"),
+        "பெரும்போகப்",
         ("சம்பா",),
         "Indian Samba season -> Sri Lankan Perumpogam (Maha)",
     ),
@@ -305,13 +353,15 @@ _INDIAN_TO_SL_TAMIL_RULES: list[tuple[re.Pattern[str], str, tuple[str, ...], str
         ("பண்ணுங்க",),
         "Colloquial Indian Tamil verb -> formal SL broadcast Tamil",
     ),
-    (
-        re.compile(_TA_LEFT + r"வாங்க" + _TA_RIGHT),
-        "வாருங்கள்",
-        ("வாங்க",),
-        "Colloquial Indian Tamil verb -> formal SL broadcast Tamil",
-    ),
 ]
+
+# Word-initial stems that never belong in Sri Lankan irrigation Tamil, whatever case ending follows; a form no
+# rule rewrites (e.g. ஏரியோடு) is reported as remaining so the text fails the audit instead of passing unseen.
+_INDIAN_TAMIL_STEMS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("ஏரி", re.compile(_TA_LEFT + r"ஏரி[\u0B80-\u0BFF]*")),
+    ("கலிங்கல்", re.compile(_TA_LEFT + r"கலிங்கல்[\u0B80-\u0BFF]*")),
+    ("குறுவை", re.compile(_TA_LEFT + r"குறுவை[\u0B80-\u0BFF]*")),
+)
 
 AUTHENTIC_SL_TAMIL_GLOSSARY: tuple[str, ...] = (
     "குளம்",
@@ -702,6 +752,9 @@ def _sanitize_indian_tamil(text: str) -> tuple[str, list[str], list[LexicalRewri
             for canonical in canonicals:
                 if canonical not in remaining:
                     remaining.append(canonical)
+    for canonical, stem in _INDIAN_TAMIL_STEMS:
+        if stem.search(sanitized) and canonical not in remaining:
+            remaining.append(canonical)
 
     return sanitized, blocked_ordered, rewrites, remaining
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import time
 import unicodedata
 from typing import Any, Literal
@@ -410,7 +411,6 @@ _SEEPAGE_TERMS = (
     "leaking",
     "gusher",
     "wathura enawa",
-    "aluth divulwewa",
 )
 
 _TURBID_TERMS = (
@@ -517,8 +517,48 @@ _EXPLICIT_NEGATION_TERMS = (
 )
 
 
+_LATIN = re.compile(r"[a-z]")
+# English endings a report may add to a listed stem (seep -> seeping, crack -> cracked, bulge -> bulged)
+_EN_ENDINGS = r"(?:s|es|d|ed|ing|e|y|age|ity|ped|ping)?"
+_NEG_BEFORE = {"no", "not", "without", "never", "none", "nothing", "isn't", "aren't", "wasn't", "don't"}
+_NEG_AFTER = ("නැත", "නෑ", "නැහැ", "නොවේ", "இல்லை", "இல்லாமல்", "அல்ல")
+_TERM_PATTERNS: dict[str, re.Pattern[str]] = {}
+
+
+def _term_pattern(term: str) -> re.Pattern[str]:
+    """English terms match whole words (with ordinary endings), so "mada" never matches "Madawachchiya";
+    Sinhala and Tamil terms match as written (their case endings follow the stem)."""
+    pat = _TERM_PATTERNS.get(term)
+    if pat is None:
+        if _LATIN.search(term):
+            pat = re.compile(r"(?<![a-z])" + re.escape(term) + _EN_ENDINGS + r"(?![a-z])")
+        else:
+            pat = re.compile(re.escape(term))
+        _TERM_PATTERNS[term] = pat
+    return pat
+
+
+def _negated(text: str, start: int, end: int) -> bool:
+    """A sign is denied only by a negation right next to it: "no muddy water", "not leaking", "without any
+    seepage" (English, before it) or "කාන්දුවක් නැත", "கசிவு இல்லை" (Sinhala and Tamil, after it). A
+    negation further away ("there is no way to stop the leak") does not count: missing a real leak is the
+    worse error."""
+    before = re.split(r"[\s,;.!?]+", text[max(0, start - 40) : start].strip())[-2:]
+    if any(w in _NEG_BEFORE for w in before):
+        return True
+    after = text[end : end + 24]
+    return any(neg in after.split(".")[0] for neg in _NEG_AFTER)
+
+
 def _count_hits(text_lower: str, terms: tuple[str, ...]) -> int:
-    return sum(1 for term in terms if term in text_lower)
+    """How many listed signs the report mentions without denying them."""
+    count = 0
+    for term in terms:
+        if any(
+            not _negated(text_lower, m.start(), m.end()) for m in _term_pattern(term).finditer(text_lower)
+        ):
+            count += 1
+    return count
 
 
 def _deterministic_offline_rubric(
@@ -538,12 +578,7 @@ def _deterministic_offline_rubric(
     slump_hits = _count_hits(norm, _SLUMP_CRACK_TERMS)
     overtop_hits = _count_hits(norm, _OVERTOP_TERMS)
     scour_hits = _count_hits(norm, _SPILLWAY_SCOUR_TERMS)
-    negation_hits = _count_hits(norm, _EXPLICIT_NEGATION_TERMS)
-
-    # Guard against negated phrases like "no seepage" triggering seepage_hits.
-    if negation_hits > 0 and turbid_hits == 0 and overtop_hits == 0 and slump_hits == 0:
-        if any(p in norm for p in ("no seepage", "no leak", "කාන්දුවක් නැත", "கசிவு இல்லை")):
-            seepage_hits = 0
+    # Denied signs ("no seepage", "no muddy water", "கசிவு இல்லை") are dropped by _count_hits, one by one.
 
     high_head = current_fill_pct >= 85.0
     head_boost = 0.08 if high_head else 0.0

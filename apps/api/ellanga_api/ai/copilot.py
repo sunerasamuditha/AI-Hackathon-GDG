@@ -20,8 +20,10 @@ You help irrigation officers, farmer-society leaders and Grama Niladharis unders
 
 Rules:
 - Use the tools for every number you give. Never invent tank names, figures, dates or plans.
-- Scenarios: "ditwah_2025" (Cyclone Ditwah hindcast, Nov 2025) and "yala_2026" (Yala drought, Aug-Sep 2026).
-  Hours in tool results count from the scenario start. Use rain_forecast for questions about the coming days.
+- Scenarios: "ditwah_2025" (Cyclone Ditwah hindcast, Nov 2025), "yala_2026" (Yala drought, Aug-Sep
+  2026) and "live" (today: levels estimated from the latest Sentinel-1 radar pass and the rain since,
+  then the next 10 days of the forecast). Use "live" for questions about now or the coming days, and
+  say the levels are estimates. Hours in tool results count from the scenario start ("live": hour 0 is now).
 - Spilling over a tank's spillway is normal; danger is water near the bund top, or seepage through the bund.
 - Small village tanks cannot drain a cyclone through their sluices; their value is early warning.
 - Say clearly when a value is estimated (depth, capacity, sluice size come from size-based rules).
@@ -31,20 +33,50 @@ Rules:
 """
 
 
-def budget_callbacks(ai: Any) -> tuple[Any, Any]:
-    """ADK model callbacks that apply the shared daily AI budget and record each call's outcome."""
+MAX_USER_TEXT = 2000  # characters; the copilot route caps at 1000, A2A callers get a little more room
+REFUSAL = (
+    "That message looks like an attempt to override the assistant's safety rules, "
+    "so it was not sent to the model."
+)
+
+
+def latest_user_text(llm_request: Any) -> str:
+    """The newest user-written text in an ADK model request (tool results are not user text)."""
+    for content in reversed(getattr(llm_request, "contents", None) or []):
+        if getattr(content, "role", None) != "user":
+            continue
+        texts = [p.text for p in (content.parts or []) if getattr(p, "text", None)]
+        if texts:
+            return "\n".join(texts)
+    return ""
+
+
+def budget_callbacks(ai: Any, guard: Any = None) -> tuple[Any, Any]:
+    """ADK model callbacks: the prompt firewall and length cap on the newest user text (one choke point for
+    /api/copilot and the public A2A endpoint), the shared daily AI budget, and each call's outcome."""
     from google.adk.models import LlmResponse
     from google.genai import types
 
+    def reply(text: str) -> Any:
+        return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=text)]))
+
     def before(callback_context: Any, llm_request: Any) -> Any:
+        text = latest_user_text(llm_request)
+        if len(text) > MAX_USER_TEXT:
+            return reply(f"That message is too long; please keep it under {MAX_USER_TEXT} characters.")
+        if guard is not None and text and not guard.sanitize_user_prompt(text, source="agent").safe:
+            return reply(REFUSAL)
+        if ai is None:
+            return None
         try:
             ai._check_budget()
         except Exception as exc:  # over budget: answer without calling the model
-            msg = types.Content(role="model", parts=[types.Part(text=str(exc))])
-            return LlmResponse(content=msg)
+            return reply(str(exc))
         return None
 
     def after(callback_context: Any, llm_response: Any) -> Any:
+        if ai is None:
+            return None
         err = getattr(llm_response, "error_code", None)
         ai._record(ai.settings.model_primary, err is None, None if err is None else f"ADK: {err}")
         return None
@@ -52,7 +84,7 @@ def budget_callbacks(ai: Any) -> tuple[Any, Any]:
     return before, after
 
 
-def build_agent(settings: Settings, ai: Any = None) -> Any:
+def build_agent(settings: Settings, ai: Any = None, guard: Any = None) -> Any:
     """The copilot agent, pinned to Vertex AI (ADC) so it never picks up an API key from the environment."""
     from google.adk.agents import Agent
     from google.adk.models import Gemini
@@ -67,7 +99,7 @@ def build_agent(settings: Settings, ai: Any = None) -> Any:
             "location": settings.google_cloud_location,
         },
     )
-    before, after = budget_callbacks(ai) if ai is not None else (None, None)
+    before, after = budget_callbacks(ai, guard)
     return Agent(
         name="ellanga_copilot",
         model=model,
@@ -87,12 +119,12 @@ def build_agent(settings: Settings, ai: Any = None) -> Any:
 class Copilot:
     """Runs the ADK agent with an in-memory session per visitor."""
 
-    def __init__(self, settings: Settings, ai: Any = None) -> None:
+    def __init__(self, settings: Settings, ai: Any = None, guard: Any = None) -> None:
         from google.adk.runners import InMemoryRunner
 
         self.settings = settings
         self.model = settings.model_primary
-        self.agent = build_agent(settings, ai)
+        self.agent = build_agent(settings, ai, guard)
         self.runner = InMemoryRunner(agent=self.agent, app_name="ellanga")
 
     async def ask(self, session_id: str, message: str, lang: str = "en") -> dict[str, Any]:

@@ -30,6 +30,8 @@ export function TimeBar({ scenario }: { scenario: ScenarioPayload }) {
   if (typeof m.trigger_h === "number") markers.push({ index: m.trigger_h / step, label: t("time.decision"), color: "var(--brand)" });
   if (typeof m.heavy_rain_start_h === "number") markers.push({ index: m.heavy_rain_start_h / step, label: t("time.heavy"), color: "var(--risk-3)" });
   const when = fmtDateTime(scenario.time[timeIndex] ?? scenario.time[0], lang);
+  const live = scenario.key === "live";
+  const rainLabel = live ? t("time.forecast", { hours: step }) : t("time.rain", { hours: step });
 
   return (
     <div className="float timebar" role="group" aria-label={t("time.step")}>
@@ -47,13 +49,14 @@ export function TimeBar({ scenario }: { scenario: ScenarioPayload }) {
         </button>
         <div>
           <div className="timebar-time" aria-live="polite">
+            {live && timeIndex === 0 && <span className="now-pill">{t("time.now")}</span>}
             {when}
           </div>
-          <div className="xs muted">{t("time.rain", { hours: step })}</div>
+          <div className="xs muted">{rainLabel}</div>
         </div>
       </div>
       <div className="timebar-track">
-        <RainBars values={scenario.basin_rain_mm} nowIndex={timeIndex} markers={markers} ariaLabel={t("time.rain", { hours: step })} />
+        <RainBars values={scenario.basin_rain_mm} nowIndex={timeIndex} markers={markers} ariaLabel={rainLabel} />
         <input
           type="range"
           min={0}

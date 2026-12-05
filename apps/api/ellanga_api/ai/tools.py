@@ -2,10 +2,14 @@
 
 Each tool returns compact, factual JSON with units, so an agent can answer questions about real tanks
 without inventing numbers. Values marked "estimated" come from size-based rules, not measurements.
+
+`scenario` is "ditwah_2025" (Cyclone Ditwah replay), "yala_2026" (Yala drought replay) or "live" (today's
+estimated levels and the next 10 days of the forecast; hour 0 is now).
 """
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 from ellanga_api.basin.service import BasinService
@@ -27,8 +31,31 @@ def _svc() -> BasinService:
     return _basin
 
 
+class LiveNotReady(Exception):
+    """Live mode was asked for before its first build: say so instead of answering from a replay."""
+
+
 def _scenario(name: str) -> str:
+    """A scenario the tools can read: the two replays, or Live mode once it is ready."""
+    if name == "live":
+        if _basin is not None and _basin.live_info is not None:
+            return "live"
+        raise LiveNotReady(BasinService.LIVE_NOT_READY)
     return name if name in SCENARIOS else "ditwah_2025"
+
+
+def _live_guard(fn: Any) -> Any:
+    """Tools answer {"available": False, "reason": ...} when Live mode is asked for before it is ready, so the
+    agent never presents the 2025 cyclone replay as today's state."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except LiveNotReady as exc:
+            return {"available": False, "reason": str(exc)}
+
+    return wrapper
 
 
 def _names() -> dict[str, str]:
@@ -63,6 +90,7 @@ def find_tank(name: str) -> dict[str, Any]:
     return {"query": name, "matches": hits[:5], "count": len(hits)}
 
 
+@_live_guard
 def tank_status(tank_id: str, scenario: str = "ditwah_2025") -> dict[str, Any]:
     """Facts and scenario outcome for one tank: size, flows, danger timing or harvest, plan action."""
     svc = _svc()
@@ -85,6 +113,10 @@ def tank_status(tank_id: str, scenario: str = "ditwah_2025") -> dict[str, Any]:
         "scenario": key,
         "plan_action": (d.get("cascade_plan") or {}).get("action"),
     }
+    if key == "live" and sc.get("fill_base"):
+        series = sc["fill_base"]
+        out["fill_now_pct_estimated"] = series[0]
+        out["fill_highest_next_10_days_pct"] = max(series)
     if "first_critical_h_base" in sc:
         out.update(
             {
@@ -110,6 +142,7 @@ def tank_status(tank_id: str, scenario: str = "ditwah_2025") -> dict[str, Any]:
     return out
 
 
+@_live_guard
 def tanks_at_risk(scenario: str = "ditwah_2025", limit: int = 5) -> dict[str, Any]:
     """Tanks in most danger (flood: least margin below the bund top; drought: earliest to run dry)."""
     svc = _svc()
@@ -140,10 +173,13 @@ def tanks_at_risk(scenario: str = "ditwah_2025", limit: int = 5) -> dict[str, An
     if res["kind"] == "flood":
         rows.sort(key=lambda r: r["min_freeboard_m"])
     else:
-        rows.sort(key=lambda r: (r["runs_dry_day"] is None, r["runs_dry_day"] or 999))
+        rows.sort(
+            key=lambda r: (r["runs_dry_day"] is None, 999 if r["runs_dry_day"] is None else r["runs_dry_day"])
+        )
     return {"scenario": key, "tanks": rows[: max(1, min(limit, 15))]}
 
 
+@_live_guard
 def basin_summary(scenario: str = "ditwah_2025") -> dict[str, Any]:
     """Headline numbers for the whole basin (counts, rainfall, warnings, water held back or harvest)."""
     svc = _svc()
@@ -160,9 +196,12 @@ def basin_summary(scenario: str = "ditwah_2025") -> dict[str, Any]:
             "topology": reg["topology_source"],
             "satellite_data": svc.registry.satellite is not None,
         },
+        # Live mode: when it was built, the radar pass it starts from and where the forecast came from
+        **({"live": svc.live_info} if key == "live" else {}),
     }
 
 
+@_live_guard
 def cascade_info(cascade: str, scenario: str = "ditwah_2025") -> dict[str, Any]:
     """One cascade (id like "c010" or a name): its tanks and the plan's outcome for that cascade only."""
     from ellanga_api.ai.features import cascade_facts
@@ -188,6 +227,7 @@ def cascade_info(cascade: str, scenario: str = "ditwah_2025") -> dict[str, Any]:
     }
 
 
+@_live_guard
 def gate_timing(scenario: str = "ditwah_2025") -> dict[str, Any]:
     """Flood water gated tanks keep out of the flood when opened 0, 24, 48 or 72 hours before heavy rain."""
     return {"scenario": _scenario(scenario), "options": _svc().result(_scenario(scenario)).get("timing", [])}

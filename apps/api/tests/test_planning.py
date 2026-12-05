@@ -53,15 +53,12 @@ def test_yield_response_follows_fao33() -> None:
 
 
 def test_eval_groundedness_matcher() -> None:
-    import sys
-    from pathlib import Path
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "evals"))
-    from run_evals import grounded, numbers_in
+    """The evals and the runtime guard share one matcher (ellanga_api.ai.grounding)."""
+    from ellanga_api.ai.grounding import grounded, numbers_in
 
     facts = numbers_in({"outflow": 12_893_111, "lead_h": 60, "note": "347.3 mm"})
-    assert grounded(12.9, facts)  # "12.9 million m³"
-    assert grounded(2.5, facts)  # 60 h written as 2.5 days
+    assert grounded(12.9, facts, decimals=1)  # "12.9 million m³"
+    assert grounded(2.5, facts, decimals=1)  # 60 h written as 2.5 days
     assert grounded(347, facts)
     assert not grounded(999, facts)
     _ = SimpleNamespace  # keep import used for readers extending the tests

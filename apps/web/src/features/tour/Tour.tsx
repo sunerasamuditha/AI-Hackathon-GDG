@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { X } from "lucide-react";
-import { getJson, useRegistry, useScenario } from "../../lib/api";
+import { getJson, useRegistry, useScenario, useScenarios } from "../../lib/api";
 import { fmtNumber, fmtVolume, hoursLabel } from "../../lib/format";
 import { useT, type MessageKey } from "../../lib/i18n";
 import { useUi } from "../../lib/store";
@@ -92,6 +92,7 @@ export default function Tour() {
   const reg = useRegistry().data;
   const f = useScenario("ditwah_2025").data;
   const d = useScenario("yala_2026").data;
+  const hasLive = Boolean(useScenarios().data?.some((x) => x.key === "live"));
   const evals = useQuery({
     queryKey: ["evals"],
     queryFn: () => getJson<{ checks: { passed: boolean }[] }>("/api/evals"),
@@ -114,7 +115,7 @@ export default function Tour() {
     const cam = centroid(reg, cascade);
     const biggest = [...reg.tanks].sort((a, b) => b.area_ha - a.area_ha)[0];
     const held = (num(m.outflow_volume_base_m3) ?? 0) - (num(m.outflow_volume_plan_m3) ?? 0);
-    const passed = evals.data ? evals.data.checks.filter((c) => c.passed).length : 20;
+    const passed = evals.data ? evals.data.checks.filter((c) => c.passed).length : 25; // evals/report.json: 25 checks
     const [w, so, e, n] = reg.study_area.bbox;
     const home = { lat: (so + n) / 2 - 0.05, lng: (w + e) / 2, range: 44000 };
     const mapScene = () => {
@@ -307,15 +308,17 @@ export default function Tour() {
       {
         id: "live",
         route: "/",
-        target: "[data-tour=forecast]",
-        seconds: 12,
+        target: hasLive ? "[data-tour=kpis]" : "[data-tour=forecast]",
+        seconds: 14,
         title: "tour.live.title",
         body: "tour.live.body",
         enter: () => {
           mapScene();
-          if (useUi.getState().scenarioKey !== "ditwah_2025") s.setScenario("ditwah_2025");
           s.selectTank(null);
           s.setView3d(false);
+          const want = hasLive ? "live" : "ditwah_2025";
+          if (useUi.getState().scenarioKey !== want) s.setScenario(want);
+          s.setMode("plan");
         },
       },
       { id: "field", route: "/field", target: ".field-form", seconds: 14, title: "tour.field.title", body: "tour.field.body", enter: mapScene },
@@ -328,6 +331,7 @@ export default function Tour() {
         title: "tour.ask.title",
         body: "tour.ask.body",
         enter: () => {
+          if (useUi.getState().scenarioKey !== "ditwah_2025") s.setScenario("ditwah_2025");
           s.setPlaying(false);
           s.selectTank(null);
           s.setView3d(false);
@@ -364,7 +368,7 @@ export default function Tour() {
     return list;
     // Steps are rebuilt when the data or language changes; store actions are read fresh when each runs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reg, f, d, lang, evals.data]);
+  }, [reg, f, d, lang, evals.data, hasLive]);
 
   const total = steps.length;
   const current = steps[Math.min(step, Math.max(0, total - 1))];
@@ -374,7 +378,7 @@ export default function Tour() {
   }, [setTourStep]);
   const go = useCallback(
     (to: number) => {
-      if (to < 0) return;
+      if (to < 0 || !total) return; // steps still loading: never treat a key press as "end of tour"
       if (to >= total) close();
       else setTourStep(to);
     },
@@ -399,6 +403,9 @@ export default function Tour() {
       const typing = !!el && (el.isContentEditable || el.tagName === "SELECT" || (textField && (el as HTMLInputElement).value !== ""));
       const pageKey = e.key === "PageDown" || e.key === "PageUp";
       if (typing && !pageKey) return;
+      // Sliders, checkboxes and radio buttons own their arrow and space keys (the time slider, Auto-play)
+      const control = !!el && el.tagName === "INPUT" && /^(range|checkbox|radio)$/.test((el as HTMLInputElement).type);
+      if (control && !pageKey && e.key !== "Escape") return;
       if (e.key === "ArrowRight" || e.key === "PageDown" || (e.key === " " && !typing && el?.tagName !== "BUTTON")) {
         e.preventDefault();
         go(step + 1);

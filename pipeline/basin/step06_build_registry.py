@@ -107,15 +107,24 @@ def point_elevations(points: list[tuple[float, float]]) -> list[float]:
 
 
 MIN_RECEIVER_FRACTION = 0.25
+# A minor tank whose MERIT outlet drains more than this sits beside a river, not across it: its 90 m
+# outlet cell snapped onto the channel next to it (a village tank's bund would not survive a river's floods).
+RIVER_BANK_UPA_KM2 = 50.0
+CATCHMENT_NORM = 18.0  # dry-zone minor tank norm: catchment about 18 x the water-spread area
+
+
+def beside_river(t: dict[str, Any]) -> bool:
+    upa = t["ee"].get("upstream_area_km2") or 0.0
+    return size_class(t["area_ha"]) == "minor" and upa > RIVER_BANK_UPA_KM2
 
 
 def can_receive(src: dict[str, Any], dst: dict[str, Any]) -> bool:
-    """A tank only takes another tank's spill if it is at least a quarter of its size.
+    """A tank only takes another tank's spill if it is at least a quarter of its size and not beside a river.
 
     Village cascades grow downstream; a large reservoir such as Nuwara Wewa spills into a river channel,
     and small tanks are not built across such channels (they would be washed out).
     """
-    return dst["area_ha"] >= MIN_RECEIVER_FRACTION * src["area_ha"]
+    return not beside_river(dst) and dst["area_ha"] >= MIN_RECEIVER_FRACTION * src["area_ha"]
 
 
 def measured_topology(tanks: list[dict[str, Any]]) -> dict[str, str | None]:
@@ -128,6 +137,24 @@ def measured_topology(tanks: list[dict[str, Any]]) -> dict[str, str | None]:
         )
         down[t["id"]] = next((h for h, _ in hits if h in by_id and can_receive(t, by_id[h])), None)
     return down
+
+
+def break_cycles(down: dict[str, str | None], area: dict[str, float]) -> list[tuple[str, str]]:
+    """Remove the link out of the smallest tank of any cycle (a loop would stop the model's ordering)."""
+    removed: list[tuple[str, str]] = []
+    for start in list(down):
+        path, seen = [], set()
+        cur: str | None = start
+        while cur is not None and cur not in seen:
+            seen.add(cur)
+            path.append(cur)
+            cur = down.get(cur)
+        if cur is not None:  # cur is on a cycle
+            loop = path[path.index(cur) :]
+            weakest = min(loop, key=lambda k: area[k])
+            removed.append((weakest, down[weakest] or ""))
+            down[weakest] = None
+    return removed
 
 
 def provisional_topology(tanks: list[dict[str, Any]]) -> dict[str, str | None]:
@@ -195,7 +222,8 @@ def main() -> None:
     if ee_data:
         downstream = measured_topology(tanks)
         topo_src = (
-            "measured:MERIT Hydro D8 flow tracing (Earth Engine); receivers at least 1/4 of source size"
+            "measured:MERIT Hydro D8 flow tracing (Earth Engine); receivers at least 1/4 of source size, "
+            "never a minor tank beside a river"
         )
     else:
         downstream = provisional_topology(tanks)
@@ -204,36 +232,60 @@ def main() -> None:
             "(Copernicus 90 m point elevation)"
         )
 
+    by_id = {t["id"]: t for t in tanks}
+    for weakest, target in break_cycles(downstream, {t["id"]: t["area_ha"] for t in tanks}):
+        print(f"  cycle broken: {weakest} no longer drains into {target}")
     upstream: dict[str, list[str]] = {t["id"]: [] for t in tanks}
     for tid, d in downstream.items():
         if d:
             upstream[d].append(tid)
 
-    # Local catchment: MERIT upstream area at the outlet minus the areas drained by direct upstream tanks
-    by_id = {t["id"]: t for t in tanks}
+    # Local catchment: MERIT upstream area at the outlet minus the areas of the tanks whose flow passes
+    # through it first (its immediate MERIT upstream tanks), whether or not it receives their spill: a
+    # reservoir that bypasses a small tank must not leave its whole drainage area on that tank.
+    first_hit = {t["id"]: ((t["ee"].get("path_tanks") or [[None]])[0][0]) for t in tanks}
+    passes_through: dict[str, list[str]] = {t["id"]: [] for t in tanks}
+    for src, hit in first_hit.items():
+        if hit in passes_through:
+            passes_through[hit].append(src)
+
+    def norm_catchment(t: dict[str, Any]) -> float:
+        return max(0.3, CATCHMENT_NORM * t["area_ha"] / 100.0)
+
+    def drained_by(u: str) -> float:
+        """Area accounted for at upstream tank u: its MERIT area, or its own catchment if beside a river."""
+        tu = by_id[u]
+        return norm_catchment(tu) if beside_river(tu) else (tu["ee"].get("upstream_area_km2") or 0.0)
+
     for t in tanks:
         upa = t["ee"].get("upstream_area_km2")
-        if upa is not None:
-            local = upa - sum(by_id[u]["ee"].get("upstream_area_km2") or 0.0 for u in upstream[t["id"]])
+        if beside_river(t):
+            t["catchment_km2"] = round(norm_catchment(t), 3)
+            t["catchment_src"] = (
+                f"estimated:{CATCHMENT_NORM:.0f} x water-spread area "
+                f"(MERIT outlet is the river beside the tank, {upa:.0f} km2)"
+            )
+        elif upa is not None:
+            local = upa - sum(drained_by(u) for u in passes_through[t["id"]])
             t["catchment_km2"] = round(max(local, 1.5 * t["area_ha"] / 100.0), 3)
-            t["catchment_src"] = "derived:MERIT Hydro upstream area minus upstream tanks"
+            t["catchment_src"] = (
+                "derived:MERIT Hydro upstream area minus the tanks whose flow passes through first"
+            )
         else:
-            t["catchment_km2"] = round(max(0.3, 18.0 * t["area_ha"] / 100.0), 3)
-            t["catchment_src"] = "estimated:18 x water-spread area (dry-zone minor tank norm)"
+            t["catchment_km2"] = round(norm_catchment(t), 3)
+            t["catchment_src"] = (
+                f"estimated:{CATCHMENT_NORM:.0f} x water-spread area (dry-zone minor tank norm)"
+            )
 
-    # Total drainage area at each tank (sizes the spillway): MERIT upstream area, else local + upstream totals
+    # Total drainage area at each tank (sizes the spillway): its own catchment plus everything routed into it
     total_area: dict[str, float] = {}
 
     def total_catchment(tid: str, depth: int = 0) -> float:
         if tid in total_area:
             return total_area[tid]
-        upa = by_id[tid]["ee"].get("upstream_area_km2")
-        if upa is not None:
-            val = float(upa)
-        elif depth > 300:
-            val = by_id[tid]["catchment_km2"]
-        else:
-            val = by_id[tid]["catchment_km2"] + sum(total_catchment(u, depth + 1) for u in upstream[tid])
+        val = by_id[tid]["catchment_km2"]
+        if depth < 300:
+            val += sum(total_catchment(u, depth + 1) for u in upstream[tid])
         total_area[tid] = val
         return val
 
@@ -297,7 +349,7 @@ def main() -> None:
                 "capacity_m3": "derived:Arumugam V=0.4*A*d with estimated depth",
                 "max_depth_m": "estimated:area-depth relation for dry-zone tanks",
                 "sluice": "estimated:size class (Ponrajah 1984 minor-tank standards)",
-                "spill_width_m": "estimated:from total upstream drainage area (design flood)",
+                "spill_width_m": "estimated:from the drainage area routed into the tank (design flood)",
                 "command_ha": "estimated:size-class ratio",
                 "names": f"{t['name_source']}; Sinhala/Tamil machine-transliterated (Gemini), pending review",
             },

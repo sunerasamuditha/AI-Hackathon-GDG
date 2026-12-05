@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AdvancedMarker, Map as GoogleMap, useMap } from "@vis.gl/react-google-maps";
 import { fmtNumber, tankFill, tankName } from "../../lib/format";
+import { FlowCanvas } from "./FlowCanvas";
 import { useT } from "../../lib/i18n";
 import type { FlowCollection, Lang, Regime, Registry, SensorTank, TankStatic } from "../../lib/types";
 import type { ScenarioView } from "./useView";
@@ -27,33 +28,52 @@ interface BasinMapProps {
   compact: boolean;
 }
 
-const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-/** The 2D satellite map. Must sit inside an <APIProvider> (MapPage provides it for both 2D and 3D). */
+/**
+ * The 2D satellite map. Must sit inside an <APIProvider> (MapPage provides it for both 2D and 3D).
+ *
+ * Safety net: if Google Maps ever falls into its error screen (for example when a browser cannot run its
+ * WebGL vector map), the map is rebuilt once with raster rendering instead of staying blank.
+ */
 export function BasinMap(props: BasinMapProps) {
   const [w, s, e, n] = props.registry.study_area.bbox;
+  const [raster, setRaster] = useState(false);
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = host.current;
+    if (!el || raster) return;
+    const watch = new MutationObserver(() => {
+      if (el.querySelector(".gm-err-container")) {
+        console.warn("Google Maps showed its error screen; rebuilding the map with raster rendering.");
+        setRaster(true);
+      }
+    });
+    watch.observe(el, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, [raster]);
   const padding = props.compact
     ? { top: 20, left: 20, right: 20, bottom: Math.round(window.innerHeight * 0.45) }
     : { top: 40, left: 400, right: 40, bottom: 150 };
   return (
-    <>
+    <div ref={host} className="map-host">
       <GoogleMap
+        key={raster ? "raster" : "default"}
         className="map-canvas"
         mapId="DEMO_MAP_ID"
         mapTypeId={props.mapType}
+        renderingType={raster ? ("RASTER" as google.maps.RenderingType) : undefined}
         defaultBounds={{ north: n, south: s, east: e, west: w, padding }}
         gestureHandling="greedy"
         disableDefaultUI
         clickableIcons={false}
-        reuseMaps
+        reuseMaps={!raster}
       />
       <TankLayer {...props} />
-      {props.showFlows && props.flows && <FlowLayer flows={props.flows} spill={props.view.spill} flood={props.regime === "maha_cyclone"} />}
+      {props.showFlows && props.flows && <FlowCanvas flows={props.flows} spill={props.view.spill} flood={props.regime === "maha_cyclone"} />}
       <Pulses registry={props.registry} view={props.view} regime={props.regime} />
       <SensorBadges registry={props.registry} sensors={props.sensors} onSelect={props.onSelect} />
       <TankLabels registry={props.registry} lang={props.lang} onSelect={props.onSelect} selectedId={props.selectedId} />
       <FocusSelected registry={props.registry} selectedId={props.selectedId} />
-    </>
+    </div>
   );
 }
 
@@ -99,86 +119,6 @@ function TankLayer({ geometry, view, regime, selectedId, onSelect, onHover }: Ba
     });
   }, [map, view, regime, selectedId]);
 
-  return null;
-}
-
-const ACTIVE_SPILL_M3S = 0.05;
-
-/**
- * Measured drainage paths (Earth Engine flow tracing). A path carrying spill at this hour is drawn as moving
- * dashes, thicker for more water; the rest stay as faint lines with an arrow showing the direction.
- */
-function FlowLayer({ flows, spill, flood }: { flows: FlowCollection; spill: Record<string, number>; flood: boolean }) {
-  const map = useMap();
-  const lines = useRef(new Map<string, google.maps.Polyline>());
-  const active = useRef(new Set<string>());
-
-  useEffect(() => {
-    if (!map) return;
-    const made = lines.current;
-    for (const f of flows.features) {
-      const path = f.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }));
-      made.set(
-        f.properties.id,
-        new google.maps.Polyline({
-          map,
-          path,
-          clickable: false,
-          strokeColor: "#bdeeff",
-          strokeOpacity: f.properties.to ? 0.6 : 0.3,
-          strokeWeight: f.properties.size_class === "minor" ? 1.2 : 2,
-          zIndex: 1,
-          icons: [{ icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 1.8, fillColor: "#bdeeff", fillOpacity: 0.9, strokeWeight: 0 }, offset: "55%" }],
-        }),
-      );
-    }
-    return () => {
-      made.forEach((l) => l.setMap(null));
-      made.clear();
-      active.current.clear();
-    };
-  }, [map, flows]);
-
-  useEffect(() => {
-    const now = new Set<string>();
-    lines.current.forEach((line, id) => {
-      const q = flood ? (spill[id] ?? 0) : 0;
-      const on = q > ACTIVE_SPILL_M3S;
-      const was = active.current.has(id);
-      if (on) {
-        now.add(id);
-        const w = 1.5 + Math.min(3, Math.log10(1 + q * 8) * 1.5);
-        line.setOptions({
-          strokeOpacity: 0,
-          zIndex: 3,
-          icons: [{ icon: { path: "M 0,-1 0,1", strokeOpacity: 0.9, strokeColor: "#5fd3f5", strokeWeight: w, scale: 2.6 }, offset: "0px", repeat: "13px" }],
-        });
-      } else if (was) {
-        line.setOptions({
-          strokeOpacity: 0.6,
-          zIndex: 1,
-          icons: [{ icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 1.8, fillColor: "#bdeeff", fillOpacity: 0.9, strokeWeight: 0 }, offset: "55%" }],
-        });
-      }
-    });
-    active.current = now;
-  }, [spill, flood, flows]);
-
-  useEffect(() => {
-    if (reducedMotion()) return;
-    let tick = 0;
-    const id = window.setInterval(() => {
-      tick = (tick + 1) % 13;
-      active.current.forEach((tid) => {
-        const line = lines.current.get(tid);
-        const icons = line?.get("icons") as google.maps.IconSequence[] | undefined;
-        if (!line || !icons?.length) return;
-        icons[0].offset = `${tick}px`;
-        line.set("icons", icons);
-      });
-    }, 80);
-    return () => window.clearInterval(id);
-  }, []);
   return null;
 }
 

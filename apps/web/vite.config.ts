@@ -27,9 +27,17 @@ export default defineConfig({
         globPatterns: ["**/*.{js,css,html,svg,woff2}"],
         runtimeCaching: [
           {
-            urlPattern: ({ url }) => url.pathname === "/api/registry" || url.pathname === "/api/geometry" || url.pathname.startsWith("/api/scenarios"),
+            // Fixed data (tanks, outlines, drainage, the two replays): show the saved copy, refresh in the background
+            urlPattern: ({ url }) =>
+              ["/api/registry", "/api/geometry", "/api/flows"].includes(url.pathname) || /^\/api\/scenarios\/(ditwah_2025|yala_2026)$/.test(url.pathname),
             handler: "StaleWhileRevalidate",
             options: { cacheName: "ellanga-data", expiration: { maxEntries: 20 } },
+          },
+          {
+            // Live mode and the scenario list change every few hours: always ask the server, use the saved copy offline
+            urlPattern: ({ url }) => url.pathname === "/api/scenarios" || url.pathname === "/api/scenarios/live",
+            handler: "NetworkFirst",
+            options: { cacheName: "ellanga-live", networkTimeoutSeconds: 6, expiration: { maxEntries: 5 } },
           },
           {
             urlPattern: ({ url }) => url.origin === "https://fonts.googleapis.com" || url.origin === "https://fonts.gstatic.com",
