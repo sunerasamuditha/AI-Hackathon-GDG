@@ -130,6 +130,12 @@ def create_app(settings: Settings | None = None, *, warm: bool = True) -> FastAP
     app.state.approvals = app.state.store.recent("approvals", 200)
     app.state.edge = edge_routes.make_processor(basin, settings.edge_hmac_secret)
     app.state.edge_readings = edge_routes.readings_buffer()
+    # Sensor readings survive restarts: reload them, and the replay guard's last sequence number per device
+    for r in app.state.store.recent("edge_readings", 300):
+        app.state.edge_readings.append(r)
+        dev, seq = r.get("device_id"), r.get("seq_no")
+        if isinstance(dev, str) and isinstance(seq, int):
+            app.state.edge.last_seq_by_device[dev] = max(seq, app.state.edge.last_seq_by_device.get(dev, -1))
 
     @app.middleware("http")
     async def limit_agent_calls(request: Request, call_next: Any) -> Any:

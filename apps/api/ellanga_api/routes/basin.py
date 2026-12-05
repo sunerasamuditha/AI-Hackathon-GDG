@@ -25,6 +25,12 @@ def geometry(request: Request) -> dict[str, Any]:
     return _basin(request).geometry_payload()
 
 
+@router.get("/flows")
+def flows(request: Request) -> dict[str, Any]:
+    """Measured drainage paths between tanks (GeoJSON lines) for the map."""
+    return _basin(request).flows_payload()
+
+
 @router.get("/scenarios")
 def scenarios(request: Request) -> dict[str, Any]:
     return {"scenarios": _basin(request).scenarios_list()}

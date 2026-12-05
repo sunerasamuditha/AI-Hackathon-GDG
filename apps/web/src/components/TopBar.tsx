@@ -14,7 +14,7 @@ const LANGS: { code: Lang; label: string }[] = [
 export function TopBar() {
   const t = useT();
   const [location] = useLocation();
-  const { lang, setLang, theme, setTheme, copilotOpen, setCopilotOpen, setStoryStep } = useUi();
+  const { lang, setLang, theme, setTheme, copilotOpen, setCopilotOpen, setTourStep } = useUi();
   const isDark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   const nav = [
     { href: "/", label: t("nav.map") },
@@ -38,18 +38,16 @@ export function TopBar() {
               {n.label}
             </Link>
           ))}
-          {location === "/" && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => {
-                setMenuOpen(false);
-                setStoryStep(0);
-              }}
-            >
-              <PlayCircle size={16} aria-hidden="true" /> {t("nav.story")}
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              setMenuOpen(false);
+              setTourStep(0);
+            }}
+          >
+            <PlayCircle size={16} aria-hidden="true" /> {t("nav.story")}
+          </button>
         </nav>
       )}
       <Link href="/" className="brand" aria-label={t("brand.name")}>
@@ -73,12 +71,10 @@ export function TopBar() {
       </nav>
       <div className="topbar-spacer" />
       <div className="topbar-actions">
-        {location === "/" && (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setStoryStep(0)}>
-            <PlayCircle size={16} aria-hidden="true" />
-            <span className="hide-sm">{t("nav.story")}</span>
-          </button>
-        )}
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTourStep(0)} data-tour="tour-button">
+          <PlayCircle size={16} aria-hidden="true" />
+          <span className="hide-sm">{t("nav.story")}</span>
+        </button>
         <div className="segmented" role="group" aria-label={t("lang.label")}>
           {LANGS.map((l) => (
             <button key={l.code} type="button" aria-pressed={lang === l.code} onClick={() => setLang(l.code)} lang={l.code}>

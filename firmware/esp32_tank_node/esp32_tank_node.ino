@@ -1,8 +1,9 @@
 /*
  * Ellanga Edge Tank Telemetry Node — ESP32-S3 Arduino Sketch
  * ===========================================================
- * Simple, battle-tested, 100% honest hardware bridge for Sri Lanka's
- * Thirappane 6-Tank Cascade Digital Twin.
+ * Water-level node for Ellanga's basin twin (249 real tanks around Anuradhapura).
+ * Tank ids are the registry ids served by GET /api/registry (OpenStreetMap way ids).
+ * Bench-tested design; field trials on a real tank are the next step.
  *
  * Protocol:
  *   - HTTPS (or LAN HTTP for local benchtop dev) JSON POST -> /api/edge/telemetry
@@ -35,15 +36,16 @@
 // Set ELLANGA_USE_TLS to 1 for production HTTPS (Cloud Run / TLS gateway),
 // or 0 for local LAN HTTP benchtop testing (e.g., http://192.168.1.50:8000/api/edge/telemetry).
 #define ELLANGA_USE_TLS         1
-#define ELLANGA_TELEMETRY_URL   "https://your-ellanga-api.example.com/api/edge/telemetry"
+#define ELLANGA_TELEMETRY_URL   "https://ellanga-vqnlbkvnjq-el.a.run.app/api/edge/telemetry"
 
 // Must match `EDGE_HMAC_SECRET` on the Ellanga FastAPI server.
 #define ELLANGA_HMAC_SECRET     "REPLACE_WITH_EDGE_HMAC_SECRET"
 
-// Cascade tank & device identity (must match TankId literal in ellanga_contracts)
-#define ELLANGA_TANK_ID         "badugama"
-#define ELLANGA_DEVICE_ID       "esp32s3-badugama-01"
-#define TANK_SPILL_CREST_M      2.44f
+// Tank & device identity: the tank id must exist in GET /api/registry (default: Bulankulama Lake,
+// in the Thirappane area). Use "bench" in the device id for a desk or bucket demo, never a field id.
+#define ELLANGA_TANK_ID         "way-195256689"
+#define ELLANGA_DEVICE_ID       "esp32s3-bench-01"
+#define TANK_SPILL_CREST_M      3.97f   // spill crest above the sill for this tank (registry params.spill_crest_m)
 
 // Telemetry cadence (milliseconds)
 #define POST_INTERVAL_MS        10000UL
@@ -55,9 +57,10 @@ static const char* ELLANGA_ROOT_CA_PEM = nullptr;
 // =============================================================================
 // 2. Sensor Mode & GPIO Pinout (ESP32-S3 DevKitC-1 — ADC1 pins only for Wi-Fi safety!)
 // =============================================================================
-#define LEVEL_SENSOR_HCSR04P    1   // 3.3V ultrasonic in stilling well (or A02YYUW PWM analog)
+#define LEVEL_SENSOR_HCSR04P    1   // 3.3V ultrasonic (desk tests)
 #define LEVEL_SENSOR_HX710B     2   // 24-bit air-column hydrostatic pressure transducer
-#define LEVEL_SENSOR_MODE       LEVEL_SENSOR_HCSR04P
+#define LEVEL_SENSOR_JSNSR04T   3   // waterproof ultrasonic (JSN-SR04T / AJ-SR04M, trigger-echo mode) for tanks
+#define LEVEL_SENSOR_MODE       LEVEL_SENSOR_JSNSR04T
 
 // Level sensor pins
 #define PIN_HCSR04_TRIG         4
@@ -82,9 +85,12 @@ static const char* ELLANGA_ROOT_CA_PEM = nullptr;
 // =============================================================================
 // 3. Sensor Physical Calibration Constants
 // =============================================================================
-// Ultrasonic mounting height above tank bed datum (meters).
+// Ultrasonic mounting height above the tank's sill datum (meters), measured after mounting.
 // Water level h = SENSOR_MOUNT_HEIGHT_M - measured_air_gap_m.
-static constexpr float SENSOR_MOUNT_HEIGHT_M = 3.50f;
+// Bench demo: set this to the sensor's height above the container floor (e.g. 0.45 m for a 40 cm bucket).
+static constexpr float SENSOR_MOUNT_HEIGHT_M = 4.80f;
+// The JSN-SR04T cannot see closer than about 0.22 m: readings inside that blind zone are discarded.
+static constexpr float ULTRASONIC_BLIND_ZONE_M = 0.22f;
 static constexpr float SPEED_OF_SOUND_M_PER_US = 0.000343f;  // ~343 m/s at 28 C dry-zone ambient
 
 // HX710B hydrostatic calibration (adjust after 2-point dry/known-head bench calibration)
@@ -293,10 +299,16 @@ static float readHcsr04pLevelMeters() {
     const unsigned long echo_us = pulseIn(PIN_HCSR04_ECHO, HIGH, 30000UL);
     if (echo_us > 0) {
       const float air_gap_m = 0.5f * ((float)echo_us * SPEED_OF_SOUND_M_PER_US);
+#if LEVEL_SENSOR_MODE == LEVEL_SENSOR_JSNSR04T
+      if (air_gap_m < ULTRASONIC_BLIND_ZONE_M) {
+        delay(60);
+        continue;  // inside the blind zone: not a valid echo
+      }
+#endif
       const float level_m = clampFloat(SENSOR_MOUNT_HEIGHT_M - air_gap_m, 0.0f, 12.0f);
       samples[valid_count++] = level_m;
     }
-    delay(25);
+    delay(60);  // let the previous ping die out (the JSN-SR04T needs ~50 ms)
   }
 
   if (valid_count == 0) {

@@ -174,6 +174,7 @@ export interface ScenarioPayload {
   time: string[];
   basin_rain_mm: number[];
   initial_sources: Record<string, number>;
+  spinup?: { radar_pass_utc?: string; from?: string; hours?: number; basin_rain_mm?: number; median_fill_at_pass_pct?: number };
   metrics: Record<string, number | string | null | Record<string, number>>;
   timing: TimingOption[];
   cascade_plans: Record<string, CascadePlan>;
@@ -193,8 +194,8 @@ export interface TankDetail extends TankStatic {
   perimeter_m: number;
   provenance: Record<string, string>;
   flow_path: [number, number][];
-  satellite: { s2_monthly: SatelliteObs[]; s1_ditwah: SatelliteObs[]; s1_yala: SatelliteObs[] };
-  scenario?: { key: string } & ScenarioTank;
+  satellite: { s2_monthly: SatelliteObs[]; s1_ditwah: SatelliteObs[]; s1_yala: SatelliteObs[]; s1_recent?: SatelliteObs[] };
+  scenario?: { key: string; initial_observed_utc?: string | null } & ScenarioTank;
   cascade_plan?: {
     cascade_id: string;
     solver_status: string | null;
@@ -230,4 +231,42 @@ export interface Forecast {
 
 export function isFlood(t: ScenarioTank): t is FloodTank {
   return "spill_plan" in t;
+}
+
+export interface FlowFeature {
+  type: "Feature";
+  geometry: { type: "LineString"; coordinates: [number, number][] };
+  properties: { id: string; to: string | null; size_class: SizeClass };
+}
+
+export interface FlowCollection {
+  type: "FeatureCollection";
+  topology_source: string;
+  features: FlowFeature[];
+}
+
+export interface SensorReading {
+  tank_id: string;
+  device_id: string;
+  seq_no: number;
+  ts_epoch_ms: number;
+  water_level_m: number;
+  rainfall_mm_hr: number;
+  is_hardware: boolean;
+  kalman_level_m: number | null;
+  kalman_trend_m_per_hr: number | null;
+  classification: string | null;
+  received_utc?: string;
+}
+
+export interface SensorTank {
+  tank_id: string;
+  count: number;
+  latest: SensorReading;
+}
+
+export interface EdgeReadings {
+  readings: SensorReading[];
+  tanks: SensorTank[];
+  server_utc: string;
 }

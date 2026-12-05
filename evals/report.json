@@ -1,9 +1,9 @@
 {
- "generated_utc": "2026-12-04T17:00:24+00:00",
- "data_fingerprint": "8ed515a3b897",
+ "generated_utc": "2026-12-05T03:04:31+00:00",
+ "data_fingerprint": "1009186c3b86",
  "live_ai": true,
- "passed": 22,
- "total": 22,
+ "passed": 24,
+ "total": 24,
  "checks": [
   {
    "name": "Spill solution matches fine-step integration",
@@ -20,20 +20,32 @@
   {
    "name": "Real tanks mapped",
    "passed": true,
-   "value": "249 tanks from OpenStreetMap in 14 cascades",
+   "value": "249 tanks from OpenStreetMap in 27 cascades",
    "detail": "53 carry their own mapped name; the rest are named after the nearest village (GeoNames)."
   },
   {
    "name": "Water balance closes (Cyclone Ditwah)",
    "passed": true,
-   "value": "4.50e-08 m³ unaccounted for",
+   "value": "1.40e-06 m³ unaccounted for",
    "detail": ""
   },
   {
    "name": "Water balance closes (Yala drought)",
    "passed": true,
-   "value": "3.40e-08 m³ unaccounted for",
+   "value": "9.70e-08 m³ unaccounted for",
    "detail": ""
+  },
+  {
+   "name": "Starting levels come from satellite radar",
+   "passed": true,
+   "value": "194 of 249 tanks read from the Sentinel-1 pass of 2025-11-14, then 234 h of real rain (153 mm) up to the start of the replay",
+   "detail": "Tanks under 4 ha take the median of the tanks radar can see."
+  },
+  {
+   "name": "Replay agrees with radar after the storm",
+   "passed": true,
+   "value": "159 of 194 tanks: model and Sentinel-1 agree on full or not full on 2 Dec 2025 (mean difference 9 points of fill)",
+   "detail": "Before the heavy rain (26 Nov) the model is wetter than radar shows; see the known limits."
   },
   {
    "name": "Flood plan uses the forecast, not hindsight",
@@ -44,8 +56,8 @@
   {
    "name": "Warning time before danger",
    "passed": true,
-   "value": "median 60 h, shortest 50 h",
-   "detail": "Hours from the forecast trigger until each tank first comes within the critical margin of its bund."
+   "value": "median 60 h, shortest 49 h for the 24 tanks that reach danger after the forecast warning; 1 already in danger before it",
+   "detail": "Hours from the forecast trigger until each tank first comes within the critical margin of its bund. A tank already in danger before the trigger (from the rain of the days before) is counted separately, not hidden."
   },
   {
    "name": "Flood plan leaves no tank worse off",
@@ -56,7 +68,7 @@
   {
    "name": "Flood plan reduces water leaving the basin",
    "passed": true,
-   "value": "12.9 million m³ less, with 23 gated tanks opened early",
+   "value": "13.0 million m³ less, with 23 gated tanks opened early",
    "detail": ""
   },
   {
@@ -68,19 +80,19 @@
   {
    "name": "Drought plan can be delivered",
    "passed": true,
-   "value": "median 1.09, lowest decile 1.02 of crop water demand delivered",
+   "value": "median 1.05, lowest decile 1.00 of crop water demand delivered",
    "detail": "Simulated with daily sluice turns that follow each tank's falling level."
   },
   {
    "name": "Drought plan grows more with the same water",
    "passed": true,
-   "value": "5,200 ha (5,031 ha other field crops) vs 1,173 ha of paddy planned conventionally; tanks running dry 2 vs 0",
-   "detail": "Planting with no plan: 118 of 4,134 ha harvested."
+   "value": "6,356 ha harvested (3,093 ha other field crops) vs 3,341 ha of paddy planned conventionally, with 33.7 vs 40.3 million m³ released; tanks running dry 56 vs 55",
+   "detail": "Planting with no plan: 136 of 6,488 ha harvested."
   },
   {
    "name": "Both scenarios plan quickly",
    "passed": true,
-   "value": "23.7 s for 249 tanks × 2 scenarios (simulation + CP-SAT + baselines)",
+   "value": "38.9 s for 249 tanks × 2 scenarios (simulation + CP-SAT + baselines)",
    "detail": ""
   },
   {
@@ -116,7 +128,7 @@
   {
    "name": "Gemini brief quotes only model numbers (ditwah_2025)",
    "passed": true,
-   "value": "13 of 13 numbers traced to the model's facts (gemini-4-neon)",
+   "value": "11 of 11 numbers traced to the model's facts (gemini-4-neon)",
    "detail": ""
   },
   {
@@ -128,7 +140,7 @@
   {
    "name": "Gemini brief quotes only model numbers (yala_2026)",
    "passed": true,
-   "value": "7 of 7 numbers traced to the model's facts (gemini-4-neon)",
+   "value": "11 of 11 numbers traced to the model's facts (gemini-4-neon)",
    "detail": ""
   },
   {

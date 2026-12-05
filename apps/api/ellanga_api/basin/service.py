@@ -55,6 +55,30 @@ PARAM_FIELDS = (
 )
 
 
+def _simplify(points: list[list[float]], tol: float) -> list[list[float]]:
+    """Douglas-Peucker line simplification (iterative), tolerance in degrees."""
+    if len(points) < 3:
+        return points
+    keep = [False] * len(points)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(points) - 1)]
+    while stack:
+        a, b = stack.pop()
+        (x1, y1), (x2, y2) = points[a], points[b]
+        dx, dy = x2 - x1, y2 - y1
+        norm = (dx * dx + dy * dy) ** 0.5 or 1e-12
+        best, idx = 0.0, -1
+        for i in range(a + 1, b):
+            x0, y0 = points[i]
+            d = abs(dy * x0 - dx * y0 + x2 * y1 - y2 * x1) / norm
+            if d > best:
+                best, idx = d, i
+        if idx > 0 and best > tol:
+            keep[idx] = True
+            stack.extend(((a, idx), (idx, b)))
+    return [p for p, k in zip(points, keep, strict=True) if k]
+
+
 class BasinService:
     def __init__(self, data_dir: Path, cache_dir: Path) -> None:
         self.data_dir = data_dir
@@ -147,6 +171,35 @@ class BasinService:
     def geometry_payload(self) -> dict[str, Any]:
         return json.loads((self.data_dir / "tanks_map.geojson").read_text(encoding="utf-8"))
 
+    def flows_payload(self) -> dict[str, Any]:
+        """Measured drainage paths (MERIT Hydro flow tracing in Earth Engine) from each tank to the next tank
+        downstream, or about 10 km towards the river when nothing downstream can take its water."""
+        feats = []
+        for rec in self.registry.raw["tanks"]:
+            pts = ([rec["outlet"]] if rec.get("outlet") else []) + list(rec.get("flow_path") or [])
+            if len(pts) < 2:
+                continue
+            line = _simplify([[float(x), float(y)] for x, y in pts], 0.0005)
+            feats.append(
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[round(x, 5), round(y, 5)] for x, y in line],
+                    },
+                    "properties": {
+                        "id": rec["id"],
+                        "to": rec.get("downstream_id"),
+                        "size_class": rec.get("size_class"),
+                    },
+                }
+            )
+        return {
+            "type": "FeatureCollection",
+            "topology_source": self.registry.raw["topology_source"],
+            "features": feats,
+        }
+
     def scenarios_list(self) -> list[dict[str, Any]]:
         return [
             {
@@ -179,6 +232,7 @@ class BasinService:
                 s: sum(1 for v in sc.initial_source.values() if v == s)
                 for s in set(sc.initial_source.values())
             },
+            "spinup": sc.spinup,
             "metrics": res["metrics"],
             "timing": res.get("timing", []),
             "cascade_plans": res["cascade_plans"],
@@ -196,10 +250,16 @@ class BasinService:
             "s2_monthly": sat.get("s2_monthly", {}).get(tid, []),
             "s1_ditwah": sat.get("s1_ditwah", {}).get(tid, []),
             "s1_yala": sat.get("s1_yala", {}).get(tid, []),
+            "s1_recent": sat.get("s1_recent", {}).get(tid, []),
         }
         if key:
             res = self.result(key)
-            out["scenario"] = {"key": key, **res["tanks"][tid]}
+            sc = self.scenario(key)
+            out["scenario"] = {
+                "key": key,
+                **res["tanks"][tid],
+                "initial_observed_utc": sc.initial_observed.get(tid),
+            }
             cid = rec["cascade_id"]
             plan = res["cascade_plans"].get(cid, {})
             out["cascade_plan"] = {

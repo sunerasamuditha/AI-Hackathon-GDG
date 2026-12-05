@@ -1,21 +1,23 @@
-import { useState } from "react";
+import { useMemo } from "react";
 import { X } from "lucide-react";
 import { SeriesChart } from "../../components/charts";
 import { useTank } from "../../lib/api";
-import { fmtDateTime, fmtNumber, fmtVolume, hoursLabel, tankName } from "../../lib/format";
+import { durationParts, fmtDate, fmtDateTime, fmtNumber, fmtTime, fmtVolume, tankName } from "../../lib/format";
 import { useT, type MessageKey } from "../../lib/i18n";
-import { useUi } from "../../lib/store";
-import { isFlood, type Registry, type ScenarioPayload, type TankDetail } from "../../lib/types";
+import { useUi, type DrawerTab } from "../../lib/store";
+import { isFlood, type EdgeReadings, type Registry, type SatelliteObs, type ScenarioPayload, type TankDetail } from "../../lib/types";
 import type { ScenarioView } from "../map/useView";
 import { AlertComposer } from "./AlertComposer";
+import { CascadeProfile, chainForTank } from "./CascadeProfile";
 
-type Tab = "now" | "plan" | "history" | "details";
+type Tab = DrawerTab;
 
-export function TankDrawer({ registry, scenario, view }: { registry: Registry; scenario: ScenarioPayload; view: ScenarioView }) {
+export function TankDrawer({ registry, scenario, view, sensors }: { registry: Registry; scenario: ScenarioPayload; view: ScenarioView; sensors?: EdgeReadings }) {
   const t = useT();
-  const { selectedTankId, selectTank, lang, scenarioKey, mode } = useUi();
-  const [tab, setTab] = useState<Tab>("now");
+  const { selectedTankId, selectTank, lang, scenarioKey, mode, drawerTab: tab, setDrawerTab: setTab } = useUi();
   const tank = registry.tanks.find((x) => x.id === selectedTankId);
+  const chain = useMemo(() => (selectedTankId ? chainForTank(registry, selectedTankId) : []), [registry, selectedTankId]);
+  const readings = useMemo(() => (sensors?.readings ?? []).filter((r) => r.tank_id === selectedTankId), [sensors, selectedTankId]);
   const detail = useTank(selectedTankId, scenarioKey);
   if (!tank) return null;
   const series = scenario.tanks[tank.id];
@@ -31,7 +33,7 @@ export function TankDrawer({ registry, scenario, view }: { registry: Registry; s
   ];
 
   return (
-    <aside className="float drawer" aria-label={tankName(tank, lang)}>
+    <aside className="float drawer" aria-label={tankName(tank, lang)} data-tour="drawer">
       <div className="drawer-head">
         <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "flex-start" }}>
           <div style={{ minWidth: 0 }}>
@@ -83,10 +85,20 @@ export function TankDrawer({ registry, scenario, view }: { registry: Registry; s
                     </div>
                     <div className="kpi-label">{(mode === "plan" ? series.first_critical_h_plan : series.first_critical_h_base) === null ? t("tank.critical.never") : t("tank.critical.when")}</div>
                   </div>
-                  <div className="kpi good">
-                    <div className="kpi-value">{hoursLabel(series.warning_lead_h, lang)}</div>
-                    <div className="kpi-label">{t("tank.warning.lead")}</div>
-                  </div>
+                  {series.warning_lead_h !== null && series.warning_lead_h < 0 ? (
+                    <div className="kpi alert">
+                      <div className="kpi-value">—</div>
+                      <div className="kpi-label">{t("tank.warning.before")}</div>
+                    </div>
+                  ) : (
+                    <div className="kpi good">
+                      <div className="kpi-value">
+                        {durationParts(series.warning_lead_h, lang).value}
+                        <span className="kpi-unit">{durationParts(series.warning_lead_h, lang).unit}</span>
+                      </div>
+                      <div className="kpi-label">{t("tank.warning.lead")}</div>
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
@@ -124,7 +136,26 @@ export function TankDrawer({ registry, scenario, view }: { registry: Registry; s
                 baseLabel={t("tank.chart.base")}
               />
             </section>
-            <AlertComposer tankId={tank.id} />
+            <StartLevel detail={detail.data} />
+            {readings.length > 0 && <SensorMini readings={readings} spillCrest={detail.data?.params.max_depth_m ?? null} />}
+            <section data-tour="profile">
+              <h3 className="section-title">{t("tank.profile.title")}</h3>
+              {chain.length > 1 ? (
+                <>
+                  <CascadeProfile registry={registry} scenario={scenario} chain={chain} idx={view.idx} mode={mode} lang={lang} selectedId={tank.id} onSelect={selectTank} />
+                  <p className="xs muted" style={{ margin: "4px 0 0" }}>
+                    {t("tank.profile.hint")}
+                  </p>
+                </>
+              ) : (
+                <p className="small muted" style={{ margin: 0 }}>
+                  {t("tank.profile.empty")}
+                </p>
+              )}
+            </section>
+            <div data-tour="alert">
+              <AlertComposer tankId={tank.id} />
+            </div>
           </>
         )}
         {tab === "plan" && <PlanTab detail={detail.data} flood={flood} />}
@@ -163,21 +194,114 @@ function PlanTab({ detail, flood }: { detail?: TankDetail; flood: boolean }) {
   );
 }
 
+function StartLevel({ detail }: { detail?: TankDetail }) {
+  const t = useT();
+  const lang = useUi((s) => s.lang);
+  const sc = detail?.scenario;
+  if (!sc) return null;
+  const when = sc.initial_observed_utc ? fmtDate(sc.initial_observed_utc.replace("Z", ":00Z"), lang) : "";
+  const text =
+    sc.initial_source === "satellite"
+      ? t("tank.start.satellite", { date: when })
+      : sc.initial_source === "satellite_median"
+        ? t("tank.start.median", { date: when })
+        : t("tank.start.assumed");
+  return (
+    <p className="small" style={{ margin: 0 }} data-tour="start-level">
+      <span className={`chip ${sc.initial_source === "assumed" ? "estimated" : "satellite"}`} style={{ marginRight: 6 }}>
+        {t("tank.start")}
+      </span>
+      {text}
+    </p>
+  );
+}
+
+function SensorMini({ readings, spillCrest }: { readings: EdgeReadings["readings"]; spillCrest: number | null }) {
+  const t = useT();
+  const lang = useUi((s) => s.lang);
+  const latest = readings[0];
+  const level = latest.kalman_level_m ?? latest.water_level_m;
+  const trend = latest.kalman_trend_m_per_hr ?? 0;
+  const trendText =
+    Math.abs(trend) < 0.005
+      ? t("sensor.steady")
+      : trend > 0
+        ? t("sensor.rising", { v: fmtNumber(trend * 100, lang, 1) })
+        : t("sensor.falling", { v: fmtNumber(-trend * 100, lang, 1) });
+  return (
+    <section className="callout" aria-live="polite">
+      <div className="sensor-head">
+        <span className="live-pill">
+          <i /> {t("sensor.live")}
+        </span>
+        <strong>
+          {fmtNumber(level, lang, 2)} m
+        </strong>
+        <span className="small muted">{trendText}</span>
+      </div>
+      <div className="xs muted" style={{ marginTop: 4 }}>
+        {t("sensor.device", { id: latest.device_id })} · {latest.received_utc ? fmtTime(latest.received_utc, lang) : ""}
+        {spillCrest !== null && level < spillCrest && <> · {t("sensor.spill", { m: fmtNumber(spillCrest - level, lang, 2) })}</>}
+      </div>
+    </section>
+  );
+}
+
+const STORM = ["2025-11-24", "2025-12-04"];
+
 function HistoryTab({ detail }: { detail?: TankDetail }) {
   const t = useT();
+  const lang = useUi((s) => s.lang);
   if (!detail) return <p className="muted small">{t("common.loading")}</p>;
   const s2 = detail.satellite.s2_monthly.filter((o) => (o.valid_frac ?? 0) >= 0.7);
-  if (s2.length === 0) return <div className="callout">{t("tank.satellite.none")}</div>;
+  const s1: SatelliteObs[] = [...detail.satellite.s1_ditwah, ...detail.satellite.s1_yala, ...(detail.satellite.s1_recent ?? [])]
+    .filter((o, i, all) => all.findIndex((x) => x.time === o.time) === i)
+    .sort((a, b) => (a.time ?? "").localeCompare(b.time ?? ""));
+  if (s2.length === 0 && s1.length === 0) return <div className="callout">{t("tank.satellite.none")}</div>;
+  const full = Math.max(0.01, ...s1.map((o) => o.water_ha));
   return (
-    <section>
-      <h3 className="section-title">{t("tank.satellite")}</h3>
-      <SeriesChart
-        plan={s2.map((o) => (100 * o.water_ha) / Math.max(detail.area_ha, 0.1))}
-        ariaLabel={t("tank.satellite")}
-        planLabel="Sentinel-2"
-        yMax={120}
-      />
-    </section>
+    <>
+      {s1.length > 0 && (
+        <section>
+          <h3 className="section-title">{t("tank.radar")}</h3>
+          <div className="radar-dots" role="img" aria-label={t("tank.radar")}>
+            {s1.map((o) => {
+              const day = (o.time ?? "").slice(0, 10);
+              const pct = Math.round((100 * o.water_ha) / full);
+              return (
+                <span
+                  key={o.time}
+                  className={day >= STORM[0] && day <= STORM[1] ? "event" : undefined}
+                  style={{ height: `${Math.max(4, pct)}%` }}
+                  title={`${fmtDate(day, lang)} · ${o.satellite ?? "Sentinel-1"} · ${pct}%`}
+                />
+              );
+            })}
+          </div>
+          <div className="radar-axis">
+            <span>{fmtDate((s1[0].time ?? "").slice(0, 10), lang)}</span>
+            <span>{fmtDate((s1[s1.length - 1].time ?? "").slice(0, 10), lang)}</span>
+          </div>
+          <p className="xs muted" style={{ margin: "4px 0 0" }}>
+            {t("tank.radar.hint")}
+          </p>
+        </section>
+      )}
+      {s2.length > 0 && (
+        <section>
+          <h3 className="section-title">{t("tank.optical")}</h3>
+          <SeriesChart
+            plan={s2.map((o) => (100 * o.water_ha) / Math.max(detail.area_ha, 0.1))}
+            ariaLabel={t("tank.optical")}
+            planLabel="Sentinel-2"
+            yMax={120}
+          />
+          <p className="xs muted" style={{ margin: "4px 0 0" }}>
+            {t("tank.optical.hint")}
+          </p>
+        </section>
+      )}
+    </>
   );
 }
 

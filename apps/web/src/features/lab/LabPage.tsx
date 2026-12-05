@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowRight, Bot, Brain, Database, Droplets, Network, ShieldCheck, Users } from "lucide-react";
 import { ApiError, getJson, postJson, useAiStatus, useHealth, useScenario } from "../../lib/api";
 import { fmtNumber } from "../../lib/format";
+import { SensorPanel } from "./SensorPanel";
 import { useT, type MessageKey } from "../../lib/i18n";
 import { useUi } from "../../lib/store";
 
@@ -46,21 +47,24 @@ export default function LabPage() {
   const h = health.data;
   const ee = Boolean(h?.earth_engine_data);
   const sources: { name: string; use: string; status: "live" | "used" | "pending" }[] = [
-    { name: "OpenStreetMap (Overpass API)", use: `${fmtNumber(h?.tanks ?? null, lang)} tank outlines, names where mapped`, status: "used" },
-    { name: "GeoNames Sri Lanka", use: "Nearest village for every tank", status: "used" },
-    { name: "Open-Meteo ERA5 reanalysis", use: "Hourly rain and evaporation for Cyclone Ditwah and Yala 2026", status: "used" },
-    { name: "Open-Meteo Previous Runs (archived forecasts)", use: "The 2-day forecast that triggers the flood plan", status: "used" },
-    { name: "Copernicus GLO-90 elevation", use: "Which tank drains into which (provisional)", status: ee ? "used" : "used" },
-    { name: "Google Maps Platform Weather API", use: "Live 10-day rainfall forecast for the basin", status: h?.integrations.weather ? "live" : "pending" },
-    { name: "Google Maps JavaScript API", use: "Satellite basemap and tank outlines", status: h?.integrations.maps ? "live" : "pending" },
-    { name: "Google Earth Engine", use: "MERIT Hydro flow tracing, JRC water history, Open Buildings, Sentinel-1/2", status: ee ? "used" : "pending" },
+    { name: "OpenStreetMap (Overpass API)", use: t("lab.src.osm", { n: fmtNumber(h?.tanks ?? null, lang) }), status: "used" },
+    { name: "GeoNames Sri Lanka", use: t("lab.src.geonames"), status: "used" },
+    { name: "Open-Meteo ERA5 reanalysis", use: t("lab.src.era5"), status: "used" },
+    { name: "Open-Meteo Previous Runs (archived forecasts)", use: t("lab.src.forecast"), status: "used" },
+    { name: "Google Earth Engine", use: t("lab.src.ee"), status: ee ? "used" : "pending" },
+    { name: "Copernicus Sentinel-1 / Sentinel-2 (Earth Engine)", use: t("lab.src.s1"), status: h?.satellite_data ? "used" : "pending" },
+    { name: "Google Maps Platform Weather API", use: t("lab.src.weather"), status: h?.integrations.weather ? "live" : "pending" },
+    { name: "Google Maps JavaScript API", use: t("lab.src.maps"), status: h?.integrations.maps ? "live" : "pending" },
+    { name: "Google Photorealistic 3D Maps", use: t("lab.src.maps3d"), status: h?.integrations.maps ? "live" : "pending" },
   ];
   const modelRows: { key: string; role: string }[] = [
-    { key: "primary", role: "Alerts, explanations, field triage, assistant (Google ADK)" },
-    { key: "reasoning", role: "Situation briefs" },
-    { key: "decisions", role: "Calibrated bund-safety triage (Decisions API)" },
-    { key: "tts", role: "Spoken alerts in Sinhala, Tamil and English" },
+    { key: "primary", role: t("lab.role.primary") },
+    { key: "reasoning", role: t("lab.role.reasoning") },
+    { key: "decisions", role: t("lab.role.decisions") },
+    { key: "tts", role: t("lab.role.tts") },
   ];
+  const radarCheck = evals.data?.checks.find((c) => c.name.startsWith("Replay agrees with radar"));
+  const radarNums = radarCheck?.value.match(/(\d+) of (\d+) tanks/);
 
   return (
     <main className="page">
@@ -69,6 +73,22 @@ export default function LabPage() {
           <h1 className="page-title">{t("lab.title")}</h1>
           <p className="page-lede">{t("lab.subtitle")}</p>
         </header>
+
+        <div className="grid-2">
+          <section className="card">
+            <h2>{t("lab.why.title")}</h2>
+            <p className="small">{t("lab.why.body")}</p>
+            <p className="small" style={{ marginBottom: 0 }}>
+              {t("lab.why.sim")}
+            </p>
+          </section>
+          <section className="card">
+            <h2>{t("lab.radar.title")}</h2>
+            <p className="small">
+              {t("lab.radar.body", { agree: radarNums ? fmtNumber(Number(radarNums[1]), lang) : "—", n: radarNums ? fmtNumber(Number(radarNums[2]), lang) : "—" })}
+            </p>
+          </section>
+        </div>
 
         <section aria-labelledby="arch-title">
           <h2 id="arch-title" className="section-title">
@@ -192,11 +212,13 @@ gate_timing · rain_forecast`}</pre>
             <h2>{t("lab.limits.title")}</h2>
             <ul className="small plain-list">
               <li>{t("lab.limits.1")}</li>
-              {!ee && <li>{t("lab.limits.2")}</li>}
-              {!ee && <li>{t("lab.limits.3")}</li>}
+              <li>{t("lab.limits.2")}</li>
+              <li>{t("lab.limits.3")}</li>
             </ul>
           </section>
         </div>
+
+        <SensorPanel />
 
         <section aria-labelledby="safety-title">
           <h2 id="safety-title" className="section-title">
@@ -208,7 +230,7 @@ gate_timing · rain_forecast`}</pre>
           </div>
         </section>
 
-        <section className="card">
+        <section className="card" data-tour="evals">
           <h2>{t("lab.evals.title")}</h2>
           {evals.data ? (
             <ul className="check-list">

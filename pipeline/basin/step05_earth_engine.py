@@ -19,6 +19,8 @@ from __future__ import annotations
 import datetime as dt
 import math
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,20 @@ CORRIDOR_HALF_WIDTH_M = 250.0
 S1_WATER_VV_DB = -15.5
 S2_MNDWI_WATER = 0.0
 CS_CLEAR = 0.60
+WORKERS = 6  # concurrent Earth Engine requests (well under the per-project limit)
+
+
+def _get(obj: Any, what: str, attempts: int = 4) -> Any:
+    """getInfo() with a fixed back-off for transient Earth Engine errors (busy, timeouts)."""
+    for k in range(attempts):
+        try:
+            return obj.getInfo()
+        except ee.EEException as exc:
+            if k == attempts - 1:
+                raise
+            print(f"  retry {what}: {str(exc)[:120]}")
+            time.sleep(5 * (k + 1))
+    return None
 
 
 def _fc(features: list[dict[str, Any]], buffer_m: float = 0.0) -> ee.FeatureCollection:
@@ -168,12 +184,11 @@ def static_metrics(
     features: list[dict[str, Any]], topo: dict[str, dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
     tanks = _fc(features)
-    dem = ee.ImageCollection("COPERNICUS/DEM/GLO30").select("DEM").mosaic().rename("elev")
+    dem = ee.ImageCollection("COPERNICUS/DEM/GLO30_2024_1").select("DEM").mosaic().rename("elev")
     jrc = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select(["occurrence", "max_extent"])
-    stats = (
-        dem.addBands(jrc)
-        .reduceRegions(collection=tanks, reducer=ee.Reducer.median(), scale=30, tileScale=4)
-        .getInfo()
+    stats = _get(
+        dem.addBands(jrc).reduceRegions(collection=tanks, reducer=ee.Reducer.median(), scale=30, tileScale=4),
+        "DEM/JRC",
     )
     out = _by_id(stats, ["elev", "occurrence", "max_extent"])
 
@@ -190,7 +205,7 @@ def static_metrics(
         .filterBounds(ee.Geometry.Rectangle([w - 0.05, s - 0.05, e + 0.05, n + 0.05]))
         .filter(ee.Filter.gte("confidence", 0.75))
     )
-    counted = cor.map(lambda z: z.set("buildings", bld.filterBounds(z.geometry()).size())).getInfo()
+    counted = _get(cor.map(lambda z: z.set("buildings", bld.filterBounds(z.geometry()).size())), "buildings")
     for k, v in _by_id(counted, ["buildings"]).items():
         out[k]["buildings_downstream"] = v["buildings"]
 
@@ -211,9 +226,10 @@ def static_metrics(
         .select("label")
         .mode()
     )
-    lc = dw.reduceRegions(
-        collection=ring, reducer=ee.Reducer.frequencyHistogram(), scale=10, tileScale=8
-    ).getInfo()
+    lc = _get(
+        dw.reduceRegions(collection=ring, reducer=ee.Reducer.frequencyHistogram(), scale=10, tileScale=8),
+        "Dynamic World",
+    )
     classes = [
         "water",
         "trees",
@@ -255,31 +271,39 @@ def s2_monthly(features: list[dict[str, Any]], start: str, end: str) -> dict[str
         d = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
     series: dict[str, list[dict[str, Any]]] = {f["properties"]["id"]: [] for f in features}
     area = ee.Image.pixelArea().divide(10_000)
-    for m in months:
+
+    def one_month(m: str) -> tuple[str, list[dict[str, Any]], int]:
         m0 = dt.date.fromisoformat(m + "-01")
         m1 = (m0.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
         col = s2.filterDate(m0.isoformat(), m1.isoformat()).map(prep)
+        n_scenes = int(_get(col.size(), f"S2 {m} size"))
+        if n_scenes == 0:
+            return m, [], 0
         comp = col.select("mndwi").median()
         water = comp.gt(S2_MNDWI_WATER).unmask(0).multiply(area).rename("water_ha")
         valid = comp.mask().unmask(0).multiply(area).rename("valid_ha")
         total = area.rename("total_ha")
-        res = (
+        res = _get(
             water.addBands(valid)
             .addBands(total)
-            .reduceRegions(collection=tanks, reducer=ee.Reducer.sum(), scale=10, tileScale=8)
-            .getInfo()
+            .reduceRegions(collection=tanks, reducer=ee.Reducer.sum(), scale=10, tileScale=8),
+            f"S2 {m}",
         )
-        for f in res["features"]:
-            p = f["properties"]
-            tot = p.get("total_ha") or 0
-            series[p["id"]].append(
-                {
-                    "month": m,
-                    "water_ha": round(p.get("water_ha") or 0, 2),
-                    "valid_frac": round((p.get("valid_ha") or 0) / tot, 3) if tot else 0,
-                }
-            )
-        print(f"  S2 {m}: {col.size().getInfo()} scenes")
+        return m, res["features"], n_scenes
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for m, feats_out, n_scenes in pool.map(one_month, months):
+            for f in feats_out:
+                p = f["properties"]
+                tot = p.get("total_ha") or 0
+                series[p["id"]].append(
+                    {
+                        "month": m,
+                        "water_ha": round(p.get("water_ha") or 0, 2),
+                        "valid_frac": round((p.get("valid_ha") or 0) / tot, 3) if tot else 0,
+                    }
+                )
+            print(f"  S2 {m}: {n_scenes} scenes")
     return series
 
 
@@ -294,59 +318,71 @@ def s1_passes(features: list[dict[str, Any]], start: str, end: str) -> dict[str,
         .filter(ee.Filter.eq("instrumentMode", "IW"))
         .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
     )
-    info = col.aggregate_array("system:index").getInfo()
-    times = col.aggregate_array("system:time_start").getInfo()
-    sats = col.aggregate_array("platform_number").getInfo()
+    info = _get(col.aggregate_array("system:index"), "S1 ids")
+    times = _get(col.aggregate_array("system:time_start"), "S1 times")
+    sats = _get(col.aggregate_array("platform_number"), "S1 platforms")
     area = ee.Image.pixelArea().divide(10_000)
     series: dict[str, list[dict[str, Any]]] = {f["properties"]["id"]: [] for f in features}
+    passes: list[tuple[str, str, str]] = []
     seen_days: set[str] = set()
     for idx, t_ms, sat in sorted(zip(info, times, sats, strict=True), key=lambda x: x[1]):
         day = dt.datetime.fromtimestamp(t_ms / 1000, dt.UTC).strftime("%Y-%m-%dT%H:%MZ")
         if day[:10] in seen_days:
             continue
         seen_days.add(day[:10])
+        passes.append((idx, day, sat))
+
+    def one_pass(item: tuple[str, str, str]) -> tuple[str, str, str, list[dict[str, Any]]]:
+        idx, day, sat = item
         img = ee.Image(f"COPERNICUS/S1_GRD/{idx}").select("VV").focalMedian(1.5, "square", "pixels")
         water = img.lt(S1_WATER_VV_DB).unmask(0).multiply(area).rename("water_ha")
         valid = img.mask().unmask(0).multiply(area).rename("valid_ha")
         total = area.rename("total_ha")
-        res = (
+        res = _get(
             water.addBands(valid)
             .addBands(total)
-            .reduceRegions(collection=tanks, reducer=ee.Reducer.sum(), scale=10, tileScale=8)
-            .getInfo()
+            .reduceRegions(collection=tanks, reducer=ee.Reducer.sum(), scale=10, tileScale=8),
+            f"S1 {day}",
         )
-        for f in res["features"]:
-            p = f["properties"]
-            tot = p.get("total_ha") or 0
-            vf = (p.get("valid_ha") or 0) / tot if tot else 0
-            if vf > 0.8:
-                series[p["id"]].append(
-                    {
-                        "time": day,
-                        "satellite": f"Sentinel-1{sat}",
-                        "scene": idx,
-                        "water_ha": round(p.get("water_ha") or 0, 2),
-                    }
-                )
-        print(f"  S1 {day} Sentinel-1{sat}")
+        return idx, day, sat, res["features"]
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for idx, day, sat, feats_out in pool.map(one_pass, passes):
+            for f in feats_out:
+                p = f["properties"]
+                tot = p.get("total_ha") or 0
+                vf = (p.get("valid_ha") or 0) / tot if tot else 0
+                if vf > 0.8:
+                    series[p["id"]].append(
+                        {
+                            "time": day,
+                            "satellite": f"Sentinel-1{sat}",
+                            "scene": idx,
+                            "water_ha": round(p.get("water_ha") or 0, 2),
+                        }
+                    )
+            print(f"  S1 {day} Sentinel-1{sat}")
     return series
 
 
 def main() -> None:
     ee.Initialize(project=GCP_PROJECT)
+    t0 = time.time()
+    today = dt.date.today().isoformat()
+    recent_start = (dt.date.today() - dt.timedelta(days=60)).isoformat()
     fc = read_json(DATA_DIR / "tanks_named.geojson")
     feats = fc["features"]
     print(f"Earth Engine analysis for {len(feats)} tanks")
     topo = topology(feats)
     print(f"topology: {sum(1 for t in topo.values() if t['downstream_id'])} tanks drain into another tank")
     metrics = static_metrics(feats, topo)
-    print("static metrics done (elevation, JRC, Open Buildings, Dynamic World)")
+    print(f"static metrics done (elevation, JRC, Open Buildings, Dynamic World) at {time.time() - t0:.0f} s")
     write_json(
         DATA_DIR / "ee_features.json",
         {
             "generated_utc": dt.datetime.now(dt.UTC).isoformat(),
             "datasets": {
-                "dem": "COPERNICUS/DEM/GLO30",
+                "dem": "COPERNICUS/DEM/GLO30_2024_1",
                 "hydro": "MERIT/Hydro/v1_0_1",
                 "buildings": "GOOGLE/Research/open-buildings/v3/polygons",
                 "jrc": "JRC/GSW1_4/GlobalSurfaceWater",
@@ -367,12 +403,14 @@ def main() -> None:
                 "60 m buffer, scenes with >80% coverage"
             ),
         },
-        "s2_monthly": s2_monthly(feats, "2024-01-01", "2026-12-01"),
+        "s2_monthly": s2_monthly(feats, "2024-01-01", (dt.date.today().replace(day=1)).isoformat()),
         "s1_ditwah": s1_passes(feats, "2025-11-01", "2026-01-16"),
         "s1_yala": s1_passes(feats, "2026-07-01", "2026-10-16"),
+        "s1_recent": s1_passes(feats, recent_start, today),
+        "recent_window": [recent_start, today],
     }
     write_json(DATA_DIR / "satellite.json", sat)
-    print("satellite series written")
+    print(f"satellite series written ({time.time() - t0:.0f} s in total)")
 
 
 if __name__ == "__main__":

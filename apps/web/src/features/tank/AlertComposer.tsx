@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Megaphone, Volume2 } from "lucide-react";
 import { postJson } from "../../lib/api";
@@ -15,14 +15,35 @@ interface AlertResponse {
   audio_url: string | null;
 }
 
+let lastAutoNonce = 0;
+
 /** Drafts a short village warning with Gemini, checks Sri Lankan Tamil wording, and voices it with Gemini TTS. */
 export function AlertComposer({ tankId }: { tankId: string }) {
   const t = useT();
   const { scenarioKey, timeIndex, lang: uiLang } = useUi();
+  const alertAuto = useUi((s) => s.alertAuto);
   const [lang, setLang] = useState<Lang>(uiLang === "en" ? "si" : uiLang);
+  const autoplay = useRef(false);
   const alert = useMutation({
-    mutationFn: () => postJson<AlertResponse>("/api/alerts", { tank_id: tankId, scenario: scenarioKey, time_index: timeIndex, lang }),
+    mutationFn: (l: Lang) => postJson<AlertResponse>("/api/alerts", { tank_id: tankId, scenario: scenarioKey, time_index: timeIndex, lang: l }),
+    onSuccess: (data) => {
+      if (autoplay.current && data.audio_url) void new Audio(data.audio_url).play().catch(() => undefined);
+      autoplay.current = false;
+    },
   });
+
+  // The guided tour can ask for a warning in a given language (and plays it when it arrives).
+  useEffect(() => {
+    if (!alertAuto || alertAuto.tankId !== tankId || alertAuto.nonce <= lastAutoNonce) return;
+    lastAutoNonce = alertAuto.nonce;
+    useUi.setState({ alertAuto: null });
+    setLang(alertAuto.lang);
+    autoplay.current = true;
+    alert.mutate(alertAuto.lang);
+    // Fire once per request
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [alertAuto?.nonce]);
+
   return (
     <section>
       <h3 className="section-title">{t("tank.alert")}</h3>
@@ -34,7 +55,7 @@ export function AlertComposer({ tankId }: { tankId: string }) {
             </button>
           ))}
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => alert.mutate()} disabled={alert.isPending}>
+        <button type="button" className="btn btn-sm" onClick={() => alert.mutate(lang)} disabled={alert.isPending}>
           <Megaphone size={15} aria-hidden="true" />
           {alert.isPending ? t("common.loading") : t("tank.alert")}
         </button>

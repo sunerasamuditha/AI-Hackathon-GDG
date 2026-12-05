@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -70,6 +71,8 @@ class BasinScenario:
     initial_states: dict[TankId, TankDynamicState]
     initial_source: dict[TankId, str]
     basin_rain_mm_hr: list[float] = field(default_factory=list)
+    initial_observed: dict[TankId, str | None] = field(default_factory=dict)
+    spinup: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -157,23 +160,118 @@ def spec_from_record(rec: Mapping[str, Any]) -> TankStaticSpec:
     )
 
 
-def observed_fill(registry: BasinRegistry, tid: TankId, start: str, end: str) -> float | None:
-    """Latest satellite-observed fill fraction (water area / FSL area) in [start, end), if any."""
-    sat = registry.satellite
-    if not sat:
+RADAR_KEYS = ("s1_ditwah", "s1_yala", "s1_recent")
+RADAR_MIN_AREA_HA = 4.0  # about 400 Sentinel-1 pixels; smaller tanks are too noisy for radar
+COLOMBO = timedelta(hours=5, minutes=30)
+
+
+def radar_full_extent_ha(
+    registry: BasinRegistry,
+    tid: TankId,
+    exclude: tuple[str, str] | None = None,
+    keys: Sequence[str] = RADAR_KEYS,
+) -> float | None:
+    """The largest water area Sentinel-1 has seen for a tank: its full extent as radar sees it.
+
+    `exclude` = (start, end) local ISO times: passes inside a replay's own window are left out, so the storm
+    being replayed never sets its own reference.
+    """
+    sat = registry.satellite or {}
+    vals = [
+        o["water_ha"]
+        for k in keys
+        for o in sat.get(k, {}).get(tid, [])
+        if exclude is None or not (exclude[0] <= _local_hour_after(o["time"]) <= exclude[1])
+    ]
+    best = max(vals, default=0.0)
+    return best if best > 0 else None
+
+
+def observed_fill(
+    registry: BasinRegistry, tid: TankId, start: str, end: str, exclude: tuple[str, str] | None = None
+) -> tuple[float, str] | None:
+    """Latest radar-observed fill in [start, end): (water area / full radar extent, pass time in UTC).
+
+    Dividing by the tank's own largest radar-seen extent cancels the steady biases of radar water mapping:
+    floating plants read as dry land and wet fields beside a tank read as water. Tanks under
+    RADAR_MIN_AREA_HA return None. Only passes before `end` are used, so a replay never sees the future.
+    """
+    if not registry.satellite or registry.specs[tid].fsl_area_ha < RADAR_MIN_AREA_HA:
+        return None
+    full = radar_full_extent_ha(registry, tid, exclude)
+    if full is None:
         return None
     best: tuple[str, float] | None = None
-    area = registry.specs[tid].fsl_area_ha
-    for key in ("s1_ditwah", "s1_yala"):
-        for obs in sat.get(key, {}).get(tid, []):
+    for key in RADAR_KEYS:
+        for obs in registry.satellite.get(key, {}).get(tid, []):
             t = obs["time"][:10]
-            if start <= t < end and (best is None or t > best[0]):
-                best = (t, obs["water_ha"] / area)
-    for obs in sat.get("s2_monthly", {}).get(tid, []):
-        m = obs["month"] + "-15"
-        if start <= m < end and obs.get("valid_frac", 0) >= 0.7 and (best is None or m > best[0]):
-            best = (m, obs["water_ha"] / area)
-    return None if best is None else max(0.05, min(1.15, best[1]))
+            if start <= t < end and (best is None or obs["time"] > best[0]):
+                best = (obs["time"], obs["water_ha"] / full)
+    return None if best is None else (max(0.05, min(1.0, best[1])), best[0])
+
+
+def _local_hour_after(pass_utc: str) -> str:
+    """'2025-11-14T00:25Z' -> '2025-11-14T06:00' (the next whole hour in Sri Lanka time)."""
+    t = datetime.strptime(pass_utc, "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC) + COLOMBO
+    t = t.replace(tzinfo=None, second=0, microsecond=0)
+    if t.minute:
+        t = t.replace(minute=0) + timedelta(hours=1)
+    return t.isoformat(timespec="minutes")
+
+
+def _initial_fractions(
+    registry: BasinRegistry, meta: Mapping[str, Any]
+) -> tuple[dict[TankId, float], dict[TankId, str], dict[TankId, str | None], str | None]:
+    """Fill fraction (of full water-spread area) per tank from the last radar pass before the replay.
+
+    Tanks too small for radar take the median of the tanks radar can see; without any satellite data the
+    scenario's assumed fills are used. Returns fractions, sources, pass times and the common pass time.
+    """
+    sb, se = meta["satellite_before"]
+    t0 = datetime.fromisoformat(meta["start"])
+    window = (meta["start"], (t0 + timedelta(hours=int(meta["hours"]))).isoformat(timespec="minutes"))
+    observed = {tid: observed_fill(registry, tid, sb, se, window) for tid in registry.specs}
+    seen = sorted(v[0] for v in observed.values() if v)
+    median_seen = seen[len(seen) // 2] if len(seen) >= 10 else None
+    passes = Counter(v[1] for v in observed.values() if v)
+    common = passes.most_common(1)[0][0] if passes else None
+    fracs: dict[TankId, float] = {}
+    sources: dict[TankId, str] = {}
+    when: dict[TankId, str | None] = {}
+    for tid, spec in registry.specs.items():
+        obs = observed[tid]
+        if obs is not None:
+            fracs[tid], sources[tid], when[tid] = obs[0], "satellite", obs[1]
+        elif median_seen is not None:
+            fracs[tid], sources[tid], when[tid] = median_seen, "satellite_median", common
+        else:
+            assumed = meta["default_fill"][spec.size_class or "minor"]
+            fracs[tid], sources[tid], when[tid] = assumed, "assumed", None
+    return fracs, sources, when, common
+
+
+def _states_from_fractions(
+    registry: BasinRegistry,
+    fracs: Mapping[TankId, float],
+    timestamp_iso: str,
+    rain0: Mapping[TankId, float],
+    regime: RegimeMode,
+) -> dict[TankId, TankDynamicState]:
+    out = {}
+    for tid, spec in registry.specs.items():
+        frac = fracs[tid]
+        storage = (
+            area_ha_to_storage_m3(spec, frac * spec.fsl_area_ha) if frac <= 1.0 else spec.capacity_m3 * frac
+        )
+        out[tid] = build_tank_state(
+            spec=spec,
+            timestamp_iso=timestamp_iso + ":00+05:30",
+            storage_m3=storage,
+            rainfall_mm_hr=rain0[tid],
+            regime=regime,
+            bund_fragility_rho=0.12,
+        )
+    return out
 
 
 def build_scenario(registry: BasinRegistry, key: str) -> BasinScenario:
@@ -183,30 +281,52 @@ def build_scenario(registry: BasinRegistry, key: str) -> BasinScenario:
     et0 = registry.series_for(window, start, hours, "et0_mm")
     t0 = datetime.fromisoformat(start)
     time_iso = [(t0 + timedelta(hours=h)).isoformat(timespec="minutes") for h in range(hours + 1)]
-    states: dict[TankId, TankDynamicState] = {}
-    sources: dict[TankId, str] = {}
-    sb, se = meta["satellite_before"]
-    for tid, spec in registry.specs.items():
-        frac = observed_fill(registry, tid, sb, se)
-        if frac is None:
-            frac = meta["default_fill"][spec.size_class or "minor"]
-            sources[tid] = "assumed"
-        else:
-            sources[tid] = "satellite"
-        storage = (
-            area_ha_to_storage_m3(spec, frac * spec.fsl_area_ha) if frac <= 1.0 else spec.capacity_m3 * frac
-        )
-        states[tid] = build_tank_state(
-            spec=spec,
-            timestamp_iso=start + ":00+05:30",
-            storage_m3=storage,
-            rainfall_mm_hr=rain[tid][0],
-            regime=meta["regime"],
-            bund_fragility_rho=0.12,
-        )
+    fracs, sources, observed_at, common = _initial_fractions(registry, meta)
     pts = registry.weather[window]["points"]
-    i0 = registry.weather[window]["time"].index(start)
+    wtimes = registry.weather[window]["time"]
+    i0 = wtimes.index(start)
     basin_rain = [round(sum(p["precipitation_mm"][i0 + h] for p in pts) / len(pts), 2) for h in range(hours)]
+
+    # Radar sees the tanks some days before the replay starts: run the model forward over the real rain of
+    # those days (no gate releases) so the replay starts from where the water actually was.
+    spinup: dict[str, Any] = {}
+    spin_from = _local_hour_after(common) if common else None
+    if spin_from and spin_from < start and spin_from in wtimes:
+        spin_hours = int((t0 - datetime.fromisoformat(spin_from)).total_seconds() // 3600)
+        s_rain = registry.series_for(window, spin_from, spin_hours, "precipitation_mm")
+        s_et0 = registry.series_for(window, spin_from, spin_hours, "et0_mm")
+        s_states = _states_from_fractions(
+            registry, fracs, spin_from, {tid: s_rain[tid][0] for tid in registry.specs}, meta["regime"]
+        )
+        warm = BasinScenario(
+            f"{key}-spinup", "", "", meta["regime"], spin_from, spin_hours, [], s_rain, s_et0, s_states, {}
+        )
+        final = simulate(registry, warm).final_states
+        states = {
+            tid: build_tank_state(
+                spec=spec,
+                timestamp_iso=start + ":00+05:30",
+                storage_m3=final[tid].storage_m3,
+                rainfall_mm_hr=rain[tid][0],
+                regime=meta["regime"],
+                bund_fragility_rho=0.12,
+            )
+            for tid, spec in registry.specs.items()
+        }
+        j0 = wtimes.index(spin_from)
+        spinup = {
+            "radar_pass_utc": common,
+            "from": spin_from,
+            "hours": spin_hours,
+            "basin_rain_mm": round(
+                sum(sum(p["precipitation_mm"][j0 : j0 + spin_hours]) for p in pts) / len(pts), 1
+            ),
+            "median_fill_at_pass_pct": round(100 * sorted(fracs.values())[len(fracs) // 2], 1),
+        }
+    else:
+        states = _states_from_fractions(
+            registry, fracs, start, {tid: rain[tid][0] for tid in registry.specs}, meta["regime"]
+        )
     return BasinScenario(
         key,
         meta["title_en"],
@@ -220,6 +340,8 @@ def build_scenario(registry: BasinRegistry, key: str) -> BasinScenario:
         states,
         sources,
         basin_rain,
+        observed_at,
+        spinup,
     )
 
 

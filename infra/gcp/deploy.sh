@@ -32,7 +32,7 @@ echo "==> Deploying $SERVICE to Cloud Run ($REGION)"
 gcloud run deploy "$SERVICE" \
   --project="$PROJECT" --region="$REGION" --image="$IMAGE" \
   --service-account="$SA" --allow-unauthenticated \
-  --cpu=2 --memory=2Gi --min-instances=1 --max-instances=2 --concurrency=60 --timeout=300 --cpu-boost \
+  --cpu=2 --memory=2Gi --min-instances=1 --max-instances=1 --concurrency=80 --timeout=300 --cpu-boost \
   --set-env-vars="GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_PROJECT=${PROJECT},GOOGLE_CLOUD_LOCATION=global,EE_PROJECT=${PROJECT},ELLANGA_STORE=firestore,ELLANGA_AI_DAILY_CALLS=1500" \
   --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,GOOGLE_WEATHER_API_KEY=GOOGLE_WEATHER_API_KEY:latest,GOOGLE_MAPS_BROWSER_KEY=GOOGLE_MAPS_BROWSER_KEY:latest,EDGE_HMAC_SECRET=EDGE_HMAC_SECRET:latest" \
   --quiet

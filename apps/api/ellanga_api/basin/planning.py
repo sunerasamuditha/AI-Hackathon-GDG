@@ -38,7 +38,7 @@ from ellanga_optimizer.solver import (
     YALA_IRRIGATION_DAYS,
 )
 
-PLANNER_VERSION = "2.1.0"
+PLANNER_VERSION = "2.2.0"
 HEAVY_RAIN_24H_MM = 80.0
 RISK_CODE = {"nominal": 0, "watch": 1, "warning": 2, "critical": 3}
 FLOOD_CRITICAL_FREEBOARD_M = 0.25
@@ -125,7 +125,11 @@ def _cascade_groups(registry: BasinRegistry) -> list[list[TankId]]:
 
 
 def optimize_cascades(
-    registry: BasinRegistry, scenario: BasinScenario, forecast_peak_24h: Mapping[TankId, float], regime: str
+    registry: BasinRegistry,
+    scenario: BasinScenario,
+    forecast_peak_24h: Mapping[TankId, float],
+    regime: str,
+    season_losses_m3: Mapping[TankId, float] | None = None,
 ) -> dict[str, dict[str, Any]]:
     opt = CascadeOptimizer(time_limit_s=1.0)
     plans: dict[str, dict[str, Any]] = {}
@@ -169,8 +173,16 @@ def optimize_cascades(
         rain = max(forecast_peak_24h.get(tid, 0.0) for tid in ids)
         t0 = time.perf_counter()
         res: CascadeOptimizationResult = opt.optimize_cascade(
-            specs=specs, states=states, forecast_rain_24h_mm=rain, regime=regime, available_crews=2
-        )  # type: ignore[arg-type]
+            specs=specs,
+            states=states,
+            forecast_rain_24h_mm=rain,
+            regime=regime,  # type: ignore[arg-type]
+            available_crews=2,
+            season_losses_m3={tid: (season_losses_m3 or {}).get(tid, 0.0) for tid in ids},
+            # The basin simulation routes spill and return flow between tanks but not channel transfers,
+            # so the plan only counts water that the simulation will actually deliver.
+            allow_transfers=False,
+        )
         actions = [a.model_dump() for a in res.actions]
         note = None
         if res.solver_status not in ("OPTIMAL", "FEASIBLE"):
@@ -360,6 +372,10 @@ def flood_plan(registry: BasinRegistry, scenario: BasinScenario, step: int = 3) 
         "gated_tanks_opened": sum(1 for n in notch_for.values() if n > 0),
         "warning_lead_h_median": leads[len(leads) // 2] if leads else None,
         "warning_lead_h_min": leads[0] if leads else None,
+        "tanks_warned_after_trigger": len(leads),
+        "tanks_critical_before_trigger": sum(
+            1 for v in tanks.values() if v["warning_lead_h"] is not None and v["warning_lead_h"] < 0
+        ),
         "mass_balance_error_m3": baseline.cascade_mass_balance_error_m3,
         "simulation_ms": sim_ms,
     }
@@ -438,6 +454,16 @@ def relative_yield(satisfaction: float, paddy_share: float) -> float:
     return max(0.0, 1.0 - ky * (1.0 - min(1.0, satisfaction)))
 
 
+def season_losses_m3(registry: BasinRegistry, scenario: BasinScenario, tid: TankId) -> float:
+    """Evaporation (net of rain on the water) and seepage a tank loses over the scenario, in m3."""
+    spec = registry.specs[tid]
+    st = scenario.initial_states[tid]
+    days = scenario.hours / 24.0
+    area_m2 = storage_to_area_ha(spec, st.storage_m3) * 10_000.0
+    net_evap_m = max(0.0, (sum(scenario.et0_mm_hr[tid]) * 1.05 - sum(scenario.rainfall_mm_hr[tid])) / 1000.0)
+    return 0.8 * area_m2 * net_evap_m + 0.5 * area_m2 * 0.004 * days
+
+
 def budget_fraction(
     registry: BasinRegistry, scenario: BasinScenario, tid: TankId, mm_day: float | None = None
 ) -> float:
@@ -445,17 +471,19 @@ def budget_fraction(
     spec = registry.specs[tid]
     st = scenario.initial_states[tid]
     days = scenario.hours / 24.0
-    area_m2 = storage_to_area_ha(spec, st.storage_m3) * 10_000.0
-    net_evap_m = max(0.0, (sum(scenario.et0_mm_hr[tid]) * 1.05 - sum(scenario.rainfall_mm_hr[tid])) / 1000.0)
-    losses = 0.8 * area_m2 * net_evap_m + 0.5 * area_m2 * 0.004 * days
-    usable = max(0.0, st.storage_m3 - spec.dead_storage_m3 - losses)
+    usable = max(0.0, st.storage_m3 - spec.dead_storage_m3 - season_losses_m3(registry, scenario, tid))
     demand = spec.command_ha * 10_000.0 * (mm_day or PADDY_MM_DAY) / 1000.0 * days
     return max(0.0, min(1.0, usable / demand)) if demand > 0 else 0.0
 
 
+MIN_BLOCK_HA = 0.5  # a farmer society does not cultivate a Bethma block smaller than half a hectare
+
+
 def drought_plan(registry: BasinRegistry, scenario: BasinScenario, step: int = 24) -> dict[str, Any]:
     hours = scenario.hours
-    plans = optimize_cascades(registry, scenario, {tid: 0.0 for tid in registry.specs}, "yala_drought")
+    losses = {tid: season_losses_m3(registry, scenario, tid) for tid in registry.specs}
+    no_rain = {tid: 0.0 for tid in registry.specs}
+    plans = optimize_cascades(registry, scenario, no_rain, "yala_drought", losses)
     frac: dict[TankId, float] = {}
     ofc: dict[TankId, float] = {}
     source: dict[TankId, str] = {}
@@ -475,6 +503,10 @@ def drought_plan(registry: BasinRegistry, scenario: BasinScenario, step: int = 2
                     0.0,
                     "water-budget",
                 )
+
+    for tid in list(frac):
+        if frac[tid] * registry.specs[tid].command_ha < MIN_BLOCK_HA:
+            frac[tid], ofc[tid] = 0.0, 0.0
 
     def target_q(tid: TankId, fraction: float, ofc_ha: float) -> float:
         spec = registry.specs[tid]

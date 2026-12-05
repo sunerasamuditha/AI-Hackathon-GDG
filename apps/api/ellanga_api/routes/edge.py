@@ -2,11 +2,12 @@
 
 Packets are authenticated with HMAC-SHA256, replays are rejected by a per-device sequence number, and each
 accepted reading updates a per-tank Kalman filter. Readings are shown as measurements, never mixed into
-the scenario replays.
+the scenario replays. Accepted readings are also written to Firestore (when enabled) and reloaded at start-up.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import threading
 from collections import deque
 from typing import Any
@@ -38,14 +39,26 @@ def telemetry(packet: SignedEdgeTelemetry, request: Request) -> dict[str, Any]:
         "kalman_trend_m_per_hr": result.kalman.dh_dt_m_per_hr if result.kalman else None,
         "classification": result.kalman.classification if result.kalman else None,
     }
+    reading["received_utc"] = dt.datetime.now(dt.UTC).isoformat()
     request.app.state.edge_readings.append(reading)
+    request.app.state.store.save("edge_readings", {**reading, "at_utc": reading["received_utc"]})
     return {"accepted": True, "reason": result.reason, "reading": reading}
 
 
 @router.get("/readings")
-def readings(request: Request, tank_id: str | None = None) -> dict[str, Any]:
+def readings(request: Request, tank_id: str | None = None, limit: int = 120) -> dict[str, Any]:
+    """Latest accepted readings, newest first, with a per-tank summary for the map and the sensor panel."""
     items = [r for r in request.app.state.edge_readings if tank_id is None or r["tank_id"] == tank_id]
-    return {"readings": list(reversed(items))[:100]}
+    newest = list(reversed(items))[: max(1, min(limit, 500))]
+    tanks: dict[str, dict[str, Any]] = {}
+    for r in newest:
+        t = tanks.setdefault(r["tank_id"], {"tank_id": r["tank_id"], "count": 0, "latest": r})
+        t["count"] += 1
+    return {
+        "readings": newest,
+        "tanks": list(tanks.values()),
+        "server_utc": dt.datetime.now(dt.UTC).isoformat(),
+    }
 
 
 def make_processor(basin: Any, secret: str) -> Any:

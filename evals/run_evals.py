@@ -130,6 +130,7 @@ def basin_checks(cache_dir: Path) -> tuple[list[Check], Any]:
     for key, res in (("Cyclone Ditwah", flood), ("Yala drought", drought)):
         err = abs(float(res["metrics"]["mass_balance_error_m3"]))
         out.append(check(f"Water balance closes ({key})", err < 1.0, f"{err:.2e} m³ unaccounted for"))
+    out.extend(satellite_checks(svc, flood))
 
     m = flood["metrics"]
     trig, heavy = m["trigger_h"], m["heavy_rain_start_h"]
@@ -144,9 +145,12 @@ def basin_checks(cache_dir: Path) -> tuple[list[Check], Any]:
         check(
             "Warning time before danger",
             (m["warning_lead_h_median"] or 0) >= 24,
-            f"median {m['warning_lead_h_median']} h, shortest {m['warning_lead_h_min']} h",
+            f"median {m['warning_lead_h_median']} h, shortest {m['warning_lead_h_min']} h for the "
+            f"{m.get('tanks_warned_after_trigger', '?')} tanks that reach danger after the forecast warning; "
+            f"{m.get('tanks_critical_before_trigger', 0)} already in danger before it",
             "Hours from the forecast trigger until each tank first comes within the critical margin "
-            "of its bund.",
+            "of its bund. A tank already in danger before the trigger (from the rain of the days before) "
+            "is counted separately, not hidden.",
         )
     )
     worse = [
@@ -195,10 +199,14 @@ def basin_checks(cache_dir: Path) -> tuple[list[Check], Any]:
     out.append(
         check(
             "Drought plan grows more with the same water",
-            d["planted_ha_plan"] > d["planted_ha_base"],
-            f"{d['planted_ha_plan']:,.0f} ha ({d['ofc_ha_plan']:,.0f} ha other field crops) vs "
-            f"{d['planted_ha_base']:,.0f} ha of paddy planned conventionally; tanks running dry "
-            f"{d['tanks_reaching_dead_storage_plan']} vs {d['tanks_reaching_dead_storage_base']}",
+            d["harvested_ha_plan"] > d["harvested_ha_base"]
+            and d["delivered_plan_m3"] <= 1.02 * d["delivered_base_m3"],
+            f"{d['harvested_ha_plan']:,.0f} ha harvested ({d['ofc_ha_plan']:,.0f} ha other field crops) vs "
+            f"{d['harvested_ha_base']:,.0f} ha of paddy planned conventionally, with "
+            f"{d['delivered_plan_m3'] / 1e6:,.1f} vs {d['delivered_base_m3'] / 1e6:,.1f} million m³ "
+            "released; "
+            f"tanks running dry {d['tanks_reaching_dead_storage_plan']} vs "
+            f"{d['tanks_reaching_dead_storage_base']}",
             f"Planting with no plan: {d['harvested_ha_naive']:,.0f} of {d['planted_ha_naive']:,.0f} ha "
             "harvested.",
         )
@@ -212,6 +220,60 @@ def basin_checks(cache_dir: Path) -> tuple[list[Check], Any]:
         )
     )
     return out, svc
+
+
+def satellite_checks(svc: Any, flood: dict[str, Any]) -> list[Check]:
+    """Starting levels from Sentinel-1 radar, and the Ditwah replay checked against a radar pass after it."""
+    from ellanga_hydrology.basin import RADAR_MIN_AREA_HA, radar_full_extent_ha
+    from ellanga_hydrology.thirappane import storage_to_area_ha
+
+    reg = svc.registry
+    if not reg.satellite:
+        return [check("Satellite data", False, "satellite.json is missing (run the Earth Engine step)")]
+    out: list[Check] = []
+    sc = svc.scenario("ditwah_2025")
+    n_sat = sum(1 for v in sc.initial_source.values() if v == "satellite")
+    spin = sc.spinup
+    out.append(
+        check(
+            "Starting levels come from satellite radar",
+            n_sat >= 0.5 * len(reg.specs) and bool(spin),
+            f"{n_sat} of {len(reg.specs)} tanks read from the Sentinel-1 pass of "
+            f"{spin.get('radar_pass_utc', '?')[:10]}, then {spin.get('hours', 0)} h of real rain "
+            f"({spin.get('basin_rain_mm', 0):,.0f} mm) up to the start of the replay",
+            f"Tanks under {RADAR_MIN_AREA_HA:g} ha take the median of the tanks radar can see.",
+        )
+    )
+    # Independent check: radar on 2 December 2025 (after the storm) against the replay without coordination
+    # (what happened). The reference extent comes from 2026 passes only, so the storm is not in it.
+    pass_utc, local = "2025-12-02T00:24Z", "2025-12-02T06:00"
+    step = flood["step_hours"]
+    idx = sc.time_iso.index(local) // step
+    pairs = []
+    for tid, spec in reg.specs.items():
+        if spec.fsl_area_ha < RADAR_MIN_AREA_HA:
+            continue
+        full = radar_full_extent_ha(reg, tid, keys=("s1_yala", "s1_recent"))
+        obs = next((o for o in reg.satellite["s1_ditwah"].get(tid, []) if o["time"] == pass_utc), None)
+        if not full or not obs:
+            continue
+        radar = min(1.0, obs["water_ha"] / full)
+        storage = flood["tanks"][tid]["fill_base"][idx] / 100.0 * spec.capacity_m3
+        model = min(1.0, storage_to_area_ha(spec, storage) / spec.fsl_area_ha)
+        pairs.append((radar, model))
+    agree = sum(1 for r, m in pairs if (r >= 0.85) == (m >= 0.85))
+    share = agree / len(pairs) if pairs else 0.0
+    mae = statistics.mean(abs(r - m) for r, m in pairs) if pairs else 1.0
+    out.append(
+        check(
+            "Replay agrees with radar after the storm",
+            share >= 0.7,
+            f"{agree} of {len(pairs)} tanks: model and Sentinel-1 agree on full or not full on 2 Dec 2025 "
+            f"(mean difference {100 * mae:.0f} points of fill)",
+            "Before the heavy rain (26 Nov) the model is wetter than radar shows; see the known limits.",
+        )
+    )
+    return out
 
 
 def determinism_check(svc: Any) -> Check:

@@ -70,6 +70,8 @@ function Rich({ text }: { text: string }) {
   return <>{blocks}</>;
 }
 
+let lastAskNonce = 0;
+
 export default function CopilotPanel() {
   const t = useT();
   const { lang, setCopilotOpen } = useUi();
@@ -82,8 +84,18 @@ export default function CopilotPanel() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    // During the guided tour the presenter's arrow keys must keep working, so the input is not focused
+    if (useUi.getState().tourStep === null) inputRef.current?.focus();
   }, []);
+  // A question handed over by the guided tour is asked once (also under React's double-run of effects).
+  const pending = useUi((s) => s.copilotAsk);
+  useEffect(() => {
+    if (!pending || pending.nonce <= lastAskNonce) return;
+    lastAskNonce = pending.nonce;
+    useUi.setState({ copilotAsk: null });
+    void ask(pending.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending?.nonce]);
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
   }, [msgs, busy]);

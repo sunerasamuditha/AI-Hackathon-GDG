@@ -377,6 +377,7 @@ def cascade_facts(basin: BasinService, key: str, cascade_id: str) -> dict[str, A
         ]
         crit = [v["first_critical_h_base"] for v in rows.values() if v["first_critical_h_base"] is not None]
         leads = [v["warning_lead_h"] for v in rows.values() if v["warning_lead_h"] is not None]
+        warned = [h for h in leads if h >= 0]
         term = cascade["terminal_id"]
         facts.update(
             {
@@ -385,7 +386,8 @@ def cascade_facts(basin: BasinService, key: str, cascade_id: str) -> dict[str, A
                 "gated_tanks_opened_early": gated,
                 "tanks_reaching_danger_level": len(crit),
                 "first_danger_hour": min(crit) if crit else None,
-                "shortest_warning_h": min(leads) if leads else None,
+                "shortest_warning_h": min(warned) if warned else None,
+                "tanks_in_danger_before_the_forecast_warning": sum(1 for h in leads if h < 0),
                 "tanks_where_water_goes_over_the_bund_top_dangerous": sum(
                     1 for v in rows.values() if v["min_freeboard_base_m"] < 0
                 ),

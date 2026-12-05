@@ -1,7 +1,7 @@
 """Step 3: real hourly weather (Copernicus ERA5 via the Open-Meteo archive) on a 3x3 grid over the basin.
 
 Windows:
-  ditwah   2025-11-20 .. 2025-12-06  Cyclone Ditwah, with antecedent and recession days
+  ditwah   2025-11-10 .. 2025-12-06  Cyclone Ditwah, from the radar pass before it (14 Nov) to the recession
   yala     2026-07-01 .. 2026-10-15  2026 Yala drought season
   recent   last ~60 days with archive data, used as antecedent conditions for Live mode
   ditwah_forecast  what weather models predicted 1, 2 and 3 days ahead (Open-Meteo Previous Runs API),
@@ -146,7 +146,7 @@ def fetch_previous_runs(name: str, start: str, end: str) -> None:
 
 def main() -> None:
     today = dt.date(2026, 12, 4)
-    fetch("ditwah", "2025-11-20", "2025-12-06")
+    fetch("ditwah", "2025-11-10", "2025-12-06")
     fetch("yala", "2026-07-01", "2026-10-15")
     fetch("recent", (today - dt.timedelta(days=66)).isoformat(), (today - dt.timedelta(days=6)).isoformat())
     fetch_previous_runs("ditwah_forecast", "2025-11-20", "2025-12-06")

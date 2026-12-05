@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { AppConfig, Forecast, Registry, ScenarioPayload, ScenarioSummary, TankDetail } from "./types";
+import type { AppConfig, EdgeReadings, FlowCollection, Forecast, Registry, ScenarioPayload, ScenarioSummary, TankDetail } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -35,6 +35,7 @@ export const useConfig = () => useQuery({ queryKey: ["config"], queryFn: () => g
 export const useRegistry = () => useQuery({ queryKey: ["registry"], queryFn: () => getJson<Registry>("/api/registry"), ...STATIC });
 export const useGeometry = () =>
   useQuery({ queryKey: ["geometry"], queryFn: () => getJson<GeoJSON.FeatureCollection>("/api/geometry"), ...STATIC });
+export const useFlows = () => useQuery({ queryKey: ["flows"], queryFn: () => getJson<FlowCollection>("/api/flows"), ...STATIC });
 export const useScenarios = () =>
   useQuery({
     queryKey: ["scenarios"],
@@ -120,3 +121,23 @@ export const useCascadeFacts = (scenario: string, cascadeId: string | null) =>
     enabled: Boolean(cascadeId),
     staleTime: Infinity,
   });
+
+/** Signed sensor readings (ESP32 node or simulator), polled while a screen that shows them is open. */
+export const useEdgeReadings = (enabled = true) =>
+  useQuery({
+    queryKey: ["edge-readings"],
+    queryFn: () => getJson<EdgeReadings>("/api/edge/readings?limit=200"),
+    enabled,
+    refetchInterval: 4000,
+    refetchIntervalInBackground: false,
+  });
+
+/** Sensors heard from in the last `minutes` (by server receive time, else device time). */
+export function liveSensors(data: EdgeReadings | undefined, minutes = 10) {
+  if (!data) return [];
+  const now = Date.parse(data.server_utc);
+  return data.tanks.filter((s) => {
+    const at = s.latest.received_utc ? Date.parse(s.latest.received_utc) : s.latest.ts_epoch_ms;
+    return now - at < minutes * 60_000;
+  });
+}

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AdvancedMarker, APIProvider, Map as GoogleMap, useMap } from "@vis.gl/react-google-maps";
-import { tankFill, tankName } from "../../lib/format";
-import type { Lang, Regime, Registry, TankStatic } from "../../lib/types";
+import { AdvancedMarker, Map as GoogleMap, useMap } from "@vis.gl/react-google-maps";
+import { fmtNumber, tankFill, tankName } from "../../lib/format";
+import { useT } from "../../lib/i18n";
+import type { FlowCollection, Lang, Regime, Registry, SensorTank, TankStatic } from "../../lib/types";
 import type { ScenarioView } from "./useView";
 
 export interface HoverInfo {
@@ -11,9 +12,10 @@ export interface HoverInfo {
 }
 
 interface BasinMapProps {
-  apiKey: string;
   registry: Registry;
   geometry: GeoJSON.FeatureCollection;
+  flows: FlowCollection | undefined;
+  sensors: SensorTank[];
   view: ScenarioView;
   regime: Regime;
   selectedId: string | null;
@@ -25,13 +27,16 @@ interface BasinMapProps {
   compact: boolean;
 }
 
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** The 2D satellite map. Must sit inside an <APIProvider> (MapPage provides it for both 2D and 3D). */
 export function BasinMap(props: BasinMapProps) {
   const [w, s, e, n] = props.registry.study_area.bbox;
   const padding = props.compact
     ? { top: 20, left: 20, right: 20, bottom: Math.round(window.innerHeight * 0.45) }
     : { top: 40, left: 400, right: 40, bottom: 150 };
   return (
-    <APIProvider apiKey={props.apiKey} language={props.lang} region="LK">
+    <>
       <GoogleMap
         className="map-canvas"
         mapId="DEMO_MAP_ID"
@@ -43,10 +48,12 @@ export function BasinMap(props: BasinMapProps) {
         reuseMaps
       />
       <TankLayer {...props} />
-      <FlowLayer registry={props.registry} show={props.showFlows} />
+      {props.showFlows && props.flows && <FlowLayer flows={props.flows} spill={props.view.spill} flood={props.regime === "maha_cyclone"} />}
+      <Pulses registry={props.registry} view={props.view} regime={props.regime} />
+      <SensorBadges registry={props.registry} sensors={props.sensors} onSelect={props.onSelect} />
       <TankLabels registry={props.registry} lang={props.lang} onSelect={props.onSelect} selectedId={props.selectedId} />
       <FocusSelected registry={props.registry} selectedId={props.selectedId} />
-    </APIProvider>
+    </>
   );
 }
 
@@ -95,39 +102,129 @@ function TankLayer({ geometry, view, regime, selectedId, onSelect, onHover }: Ba
   return null;
 }
 
-function FlowLayer({ registry, show }: { registry: Registry; show: boolean }) {
+const ACTIVE_SPILL_M3S = 0.05;
+
+/**
+ * Measured drainage paths (Earth Engine flow tracing). A path carrying spill at this hour is drawn as moving
+ * dashes, thicker for more water; the rest stay as faint lines with an arrow showing the direction.
+ */
+function FlowLayer({ flows, spill, flood }: { flows: FlowCollection; spill: Record<string, number>; flood: boolean }) {
   const map = useMap();
+  const lines = useRef(new Map<string, google.maps.Polyline>());
+  const active = useRef(new Set<string>());
+
   useEffect(() => {
-    if (!map || !show) return;
-    const byId = new Map(registry.tanks.map((t) => [t.id, t] as const));
-    const lines: google.maps.Polyline[] = [];
-    for (const t of registry.tanks) {
-      const d = t.downstream_id ? byId.get(t.downstream_id) : undefined;
-      if (!d) continue;
-      lines.push(
+    if (!map) return;
+    const made = lines.current;
+    for (const f of flows.features) {
+      const path = f.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }));
+      made.set(
+        f.properties.id,
         new google.maps.Polyline({
           map,
-          path: [
-            { lat: t.lat, lng: t.lon },
-            { lat: d.lat, lng: d.lon },
-          ],
+          path,
           clickable: false,
-          strokeColor: "#c8f3ff",
-          strokeOpacity: 0.7,
-          strokeWeight: t.size_class === "minor" ? 1.3 : 2.2,
+          strokeColor: "#bdeeff",
+          strokeOpacity: f.properties.to ? 0.6 : 0.3,
+          strokeWeight: f.properties.size_class === "minor" ? 1.2 : 2,
           zIndex: 1,
-          icons: [
-            {
-              icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 2, fillColor: "#c8f3ff", fillOpacity: 0.95, strokeWeight: 0 },
-              offset: "60%",
-            },
-          ],
+          icons: [{ icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 1.8, fillColor: "#bdeeff", fillOpacity: 0.9, strokeWeight: 0 }, offset: "55%" }],
         }),
       );
     }
-    return () => lines.forEach((l) => l.setMap(null));
-  }, [map, registry, show]);
+    return () => {
+      made.forEach((l) => l.setMap(null));
+      made.clear();
+      active.current.clear();
+    };
+  }, [map, flows]);
+
+  useEffect(() => {
+    const now = new Set<string>();
+    lines.current.forEach((line, id) => {
+      const q = flood ? (spill[id] ?? 0) : 0;
+      const on = q > ACTIVE_SPILL_M3S;
+      const was = active.current.has(id);
+      if (on) {
+        now.add(id);
+        const w = 1.5 + Math.min(3, Math.log10(1 + q * 8) * 1.5);
+        line.setOptions({
+          strokeOpacity: 0,
+          zIndex: 3,
+          icons: [{ icon: { path: "M 0,-1 0,1", strokeOpacity: 0.9, strokeColor: "#5fd3f5", strokeWeight: w, scale: 2.6 }, offset: "0px", repeat: "13px" }],
+        });
+      } else if (was) {
+        line.setOptions({
+          strokeOpacity: 0.6,
+          zIndex: 1,
+          icons: [{ icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 1.8, fillColor: "#bdeeff", fillOpacity: 0.9, strokeWeight: 0 }, offset: "55%" }],
+        });
+      }
+    });
+    active.current = now;
+  }, [spill, flood, flows]);
+
+  useEffect(() => {
+    if (reducedMotion()) return;
+    let tick = 0;
+    const id = window.setInterval(() => {
+      tick = (tick + 1) % 13;
+      active.current.forEach((tid) => {
+        const line = lines.current.get(tid);
+        const icons = line?.get("icons") as google.maps.IconSequence[] | undefined;
+        if (!line || !icons?.length) return;
+        icons[0].offset = `${tick}px`;
+        line.set("icons", icons);
+      });
+    }, 80);
+    return () => window.clearInterval(id);
+  }, []);
   return null;
+}
+
+/** Pulsing rings on tanks at critical level, so danger is visible at a glance. */
+function Pulses({ registry, view, regime }: { registry: Registry; view: ScenarioView; regime: Regime }) {
+  const hot = useMemo(
+    () =>
+      registry.tanks
+        .filter((t) => (view.risk[t.id] ?? 0) === 3)
+        .sort((a, b) => b.area_ha - a.area_ha)
+        .slice(0, 60),
+    [registry, view],
+  );
+  const colour = regime === "maha_cyclone" ? "#ff4d4f" : "#c0562f";
+  return (
+    <>
+      {hot.map((t) => (
+        <AdvancedMarker key={t.id} position={{ lat: t.lat, lng: t.lon }} zIndex={4} clickable={false}>
+          <div className="pulse" style={{ ["--pulse" as string]: colour }}>
+            <span />
+          </div>
+        </AdvancedMarker>
+      ))}
+    </>
+  );
+}
+
+function SensorBadges({ registry, sensors, onSelect }: { registry: Registry; sensors: SensorTank[]; onSelect: (id: string) => void }) {
+  const t = useT();
+  const byId = useMemo(() => new Map(registry.tanks.map((x) => [x.id, x] as const)), [registry]);
+  return (
+    <>
+      {sensors.map((s) => {
+        const tank = byId.get(s.tank_id);
+        if (!tank) return null;
+        return (
+          <AdvancedMarker key={s.tank_id} position={{ lat: tank.lat, lng: tank.lon }} zIndex={120} onClick={() => onSelect(tank.id)}>
+            <span className="sensor-badge">
+              <i />
+              {t("sensor.badge")} · {fmtNumber(s.latest.kalman_level_m ?? s.latest.water_level_m, "en", 2)} m
+            </span>
+          </AdvancedMarker>
+        );
+      })}
+    </>
+  );
 }
 
 function TankLabels({ registry, lang, onSelect, selectedId }: { registry: Registry; lang: Lang; onSelect: (id: string) => void; selectedId: string | null }) {

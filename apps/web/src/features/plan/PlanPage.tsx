@@ -7,6 +7,8 @@ import { useT, type MessageKey } from "../../lib/i18n";
 import { useUi } from "../../lib/store";
 import { isFlood, type Cascade, type DroughtTank, type FloodTank, type Registry, type ScenarioPayload } from "../../lib/types";
 import { RainBars } from "../../components/charts";
+import { peakIndex } from "../map/useView";
+import { CascadeProfile, chainForCascade } from "../tank/CascadeProfile";
 
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 
@@ -17,11 +19,10 @@ function hourIso(scenario: ScenarioPayload, h: number): string {
 
 export default function PlanPage() {
   const t = useT();
-  const { lang, scenarioKey, setScenario } = useUi();
+  const { lang, scenarioKey, setScenario, planCascade: picked, setPlanCascade: setPicked } = useUi();
   const scenarios = useScenarios();
   const registry = useRegistry();
   const scenario = useScenario(scenarioKey);
-  const [picked, setPicked] = useState<string | null>(null);
 
   const cascades = useMemo(() => [...(registry.data?.cascades ?? [])].sort((a, b) => b.tank_count - a.tank_count || b.water_area_ha - a.water_area_ha), [registry.data]);
   const cascadeId = picked && cascades.some((c) => c.id === picked) ? picked : (cascades[0]?.id ?? null);
@@ -68,6 +69,9 @@ export default function PlanPage() {
           </div>
         </header>
 
+        <p className="scenario-hint" style={{ margin: "-10px 0 0" }}>
+          {t(`scenario.${sc.key}.hint` as MessageKey)}
+        </p>
         {flood ? <FloodOverview scenario={sc} /> : <DroughtOverview scenario={sc} />}
 
         <div className="plan-layout">
@@ -159,13 +163,13 @@ function DroughtOverview({ scenario }: { scenario: ScenarioPayload }) {
   const m = scenario.metrics;
   const ha = (v: unknown) => `${fmtNumber(num(v), lang)} ${t("common.ha")}`;
   return (
-    <section className="card">
+    <section className="card" data-tour="drought-kpis">
       <p style={{ margin: 0 }}>{t("plan.drought.body")}</p>
       <div className="kpi-grid kpi-row" style={{ marginTop: 14 }}>
         <div className="kpi good">
-          <div className="kpi-value">{ha(m.planted_ha_plan)}</div>
+          <div className="kpi-value">{ha(m.harvested_ha_plan)}</div>
           <div className="kpi-label">{t("kpi.grown")}</div>
-          <div className="kpi-sub">{t("kpi.grown.sub", { base: fmtNumber(num(m.planted_ha_base), lang) })}</div>
+          <div className="kpi-sub">{t("kpi.grown.sub", { base: fmtNumber(num(m.harvested_ha_base), lang) })}</div>
         </div>
         <div className="kpi">
           <div className="kpi-value">{ha(m.ofc_ha_plan)}</div>
@@ -178,9 +182,11 @@ function DroughtOverview({ scenario }: { scenario: ScenarioPayload }) {
           <div className="kpi-sub">{t("plan.summary.dry.base", { base: fmtNumber(num(m.tanks_reaching_dead_storage_base), lang) })}</div>
         </div>
         <div className="kpi alert">
-          <div className="kpi-value">{t("kpi.noplan.value", { harvest: fmtNumber(num(m.harvested_ha_naive), lang), planted: fmtNumber(num(m.planted_ha_naive), lang) })}</div>
-          <div className="kpi-label">{t("kpi.noplan")}</div>
-          <div className="kpi-sub">{t("kpi.noplan.sub", { dry: fmtNumber(num(m.tanks_reaching_dead_storage_naive), lang) })}</div>
+          <div className="kpi-value">{ha(m.harvested_ha_naive)}</div>
+          <div className="kpi-label">{t("kpi.noplan.harvest")}</div>
+          <div className="kpi-sub">
+            {t("kpi.noplan.of", { planted: fmtNumber(num(m.planted_ha_naive), lang), dry: fmtNumber(num(m.tanks_reaching_dead_storage_naive), lang) })}
+          </div>
         </div>
       </div>
     </section>
@@ -217,7 +223,7 @@ function CascadeDetail({ cascade, registry, scenario, lang }: DetailProps) {
   const f = facts.data;
 
   return (
-    <section className="card plan-detail" aria-labelledby="cascade-title">
+    <section className="card plan-detail" aria-labelledby="cascade-title" data-tour="plan-detail">
       <header className="plan-detail-head">
         <div>
           <h2 id="cascade-title">{cascade.name_en}</h2>
@@ -243,6 +249,9 @@ function CascadeDetail({ cascade, registry, scenario, lang }: DetailProps) {
               <div className="kpi">
                 <div className="kpi-value">{hoursLabel(num(f.shortest_warning_h), lang)}</div>
                 <div className="kpi-label">{t("plan.summary.warning")}</div>
+                {(num(f.tanks_in_danger_before_the_forecast_warning) ?? 0) > 0 && (
+                  <div className="kpi-sub">{t("plan.summary.before", { n: fmtNumber(num(f.tanks_in_danger_before_the_forecast_warning), lang) })}</div>
+                )}
               </div>
               <div className="kpi">
                 <div className="kpi-value">{fmtVolume(num((f.outflow_from_cascade_m3 as Record<string, number> | undefined)?.with_plan), lang)}</div>
@@ -272,6 +281,8 @@ function CascadeDetail({ cascade, registry, scenario, lang }: DetailProps) {
       )}
 
       <Explain scenario={scenario.key} cascadeId={cascade.id} />
+
+      <ProfileCard cascade={cascade} registry={registry} scenario={scenario} lang={lang} />
 
       <div>
         <h3>{t("plan.actions")}</h3>
@@ -310,6 +321,30 @@ function CascadeDetail({ cascade, registry, scenario, lang }: DetailProps) {
   );
 }
 
+function ProfileCard({ cascade, registry, scenario, lang }: DetailProps) {
+  const t = useT();
+  const chain = useMemo(() => chainForCascade(registry, cascade), [registry, cascade]);
+  const flood = scenario.regime === "maha_cyclone";
+  const [idx, setIdx] = useState(() => (flood ? peakIndex(scenario) : scenario.time.length - 1));
+  if (chain.length < 2) return null;
+  return (
+    <div>
+      <h3>{t("plan.profile.title")}</h3>
+      <p className="small muted" style={{ margin: "0 0 6px" }}>
+        {t("plan.profile.body")}
+      </p>
+      <CascadeProfile registry={registry} scenario={scenario} chain={chain} idx={idx} mode="plan" lang={lang} />
+      <div className="profile-controls">
+        <label className="sr-only" htmlFor="profile-time">
+          {t("profile.time")}
+        </label>
+        <input id="profile-time" type="range" min={0} max={scenario.time.length - 1} value={idx} onChange={(e) => setIdx(Number(e.target.value))} />
+        <span className="small tabular">{fmtDateTime(scenario.time[idx] ?? scenario.start, lang)}</span>
+      </div>
+    </div>
+  );
+}
+
 type TFn = ReturnType<typeof useT>;
 
 function actionText(t: TFn, maxNotch: number, data: FloodTank | DroughtTank) {
@@ -339,7 +374,8 @@ function outcomeText(t: TFn, scenario: ScenarioPayload, data: FloodTank | Drough
 function Explain({ scenario, cascadeId }: { scenario: string; cascadeId: string }) {
   const t = useT();
   const lang = useUi((s) => s.lang);
-  const [asked, setAsked] = useState(false);
+  const touring = useUi((s) => s.tourStep !== null);
+  const [asked, setAsked] = useState(touring);
   const q = useQuery({
     queryKey: ["explain", scenario, cascadeId, lang],
     queryFn: () => getJson<Explanation>(`/api/explain?scenario=${scenario}&cascade=${cascadeId}&lang=${lang}`),

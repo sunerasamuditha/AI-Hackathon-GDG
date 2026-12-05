@@ -9,6 +9,7 @@ const PlanPage = lazy(() => import("./features/plan/PlanPage"));
 const FieldApp = lazy(() => import("./features/field/FieldApp"));
 const LabPage = lazy(() => import("./features/lab/LabPage"));
 const CopilotPanel = lazy(() => import("./features/copilot/CopilotPanel"));
+const Tour = lazy(() => import("./features/tour/Tour"));
 
 function useThemeAttribute() {
   const theme = useUi((s) => s.theme);
@@ -28,6 +29,7 @@ export function App() {
   useThemeAttribute();
   const lang = useUi((s) => s.lang);
   const copilotOpen = useUi((s) => s.copilotOpen);
+  const touring = useUi((s) => s.tourStep !== null);
   const t = useT();
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -44,6 +46,7 @@ export function App() {
           <Route component={MapPage} />
         </Switch>
         {copilotOpen && <CopilotPanel />}
+        {touring && <Tour />}
       </Suspense>
     </div>
   );

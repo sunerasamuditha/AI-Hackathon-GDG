@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev api web test lint format typecheck verify-no-mocks evals evals-live translate data check docker deploy
+.PHONY: bootstrap dev api web test lint format typecheck verify-no-mocks evals evals-live translate data check docker deploy sensor-sim
 
 # Hermetic test environment: no AI keys, no network side effects, no bytecode or caches in the repo.
 TEST_ENV = GEMINI_API_KEY= GOOGLE_GENAI_USE_VERTEXAI=false ELLANGA_PREWARM_AI=false PYTHONDONTWRITEBYTECODE=1
@@ -55,6 +55,10 @@ data:
 	uv run python pipeline/basin/step04_local_names.py
 	-uv run python pipeline/basin/step05_earth_engine.py
 	uv run python pipeline/basin/step06_build_registry.py
+
+# Signed water-level readings exactly like the ESP32 node, for the live sensor panel (local server by default)
+sensor-sim:
+	uv run python scripts/edge_simulator.py $(ARGS)
 
 check: verify-no-mocks lint typecheck test
 	@echo "All checks passed."

@@ -238,6 +238,7 @@ class _TankPhysicsContext:
     pre_release_feasible: bool
     inflow_to_sluice_ratio: float
     bid: TankBidProposal | None
+    season_loss_m3: int = 0  # evaporation and seepage over a Yala season (drought budget only)
 
 
 @dataclass
@@ -297,6 +298,7 @@ class CascadeOptimizer:
         forecast_rain_24h_mm: float,
         regime: RegimeMode,
         bids: Sequence[TankBidProposal] | None,
+        season_losses_m3: Mapping[TankId, float] | None = None,
     ) -> dict[TankId, _TankPhysicsContext]:
         latest_bids: dict[TankId, TankBidProposal] = {}
         if bids:
@@ -374,6 +376,7 @@ class CascadeOptimizer:
                 pre_release_feasible=can_physically_release,
                 inflow_to_sluice_ratio=inflow_ratio,
                 bid=latest_bids.get(tid),
+                season_loss_m3=int(round((season_losses_m3 or {}).get(tid, 0.0))),
             )
 
         return contexts
@@ -688,12 +691,18 @@ class CascadeOptimizer:
                 spec = ctx.spec
                 cmd_d10 = max(1, int(round(spec.command_ha * 10.0)))
 
-                usable_m3 = max(0, ctx.initial_storage_m3 + ctx.local_inflow_24h_m3 - ctx.dead_storage_m3)
+                usable_m3 = max(
+                    0,
+                    ctx.initial_storage_m3
+                    + ctx.local_inflow_24h_m3
+                    - ctx.dead_storage_m3
+                    - ctx.season_loss_m3,
+                )
                 # Max seasonal cascade transfer this tank can share downstream (if it has a downstream tank)
                 has_down = downstream[tid] is not None
                 max_transfer_m3 = (
                     min(usable_m3, int(round(ctx.max_sluice_vol_24h_m3 * YALA_TRANSFER_DAYS)))
-                    if has_down
+                    if has_down and getattr(self, "_allow_transfers", True)
                     else 0
                 )
                 tr_var = model.NewIntVar(0, max_transfer_m3, f"yala_transfer_{tid}")
@@ -720,12 +729,9 @@ class CascadeOptimizer:
                 cult_d10 = model.NewIntVar(0, cmd_d10, f"cult_d10_{tid}")
                 model.Add(cult_d10 == paddy_d10 + ofc_d10)
 
-                # Determine minimum feasible Bethma percentage (25% if water exists, 0% if at dead storage)
-                min_ofc_25_vol = int(math.ceil((0.25 * spec.command_ha + 0.1) * OFC_GROSS_CONSOL_M3_PER_HA))
-                can_support_25 = usable_m3 >= min_ofc_25_vol or len(upstreams[tid]) > 0
-                lb_bethma = 25 if (usable_m3 >= min_ofc_25_vol) else 0
-                # If tank relies on upstream return flow, let CP-SAT choose >=25 if reachable, else >=0
-                b_pct = model.NewIntVar(lb_bethma, 100, f"bethma_pct_{tid}")
+                # Bethma share of the command area. The 25 % floor is soft (rewarded below), so a tank
+                # whose own water plus what upstream tanks can share cannot carry a quarter never runs dry.
+                b_pct = model.NewIntVar(0, 100, f"bethma_pct_{tid}")
                 bethma_pct_vars[tid] = b_pct
 
                 # Link bethma_pct == round(100 * cult_d10 / cmd_d10)
@@ -761,48 +767,24 @@ class CascadeOptimizer:
                 model.Add(issue_dev >= daily_issue_m3 - sluice_vol_vars[tid])
                 objective_terms.append(-20 * issue_dev)
 
-                # Prefer keeping a modest buffer above dead storage & reward high-value bid crops
                 bid = ctx.bid
                 bid_mult = max(1, int(round((bid.marginal_water_value_lkr_m3 if bid else 20.0) / 10.0)))
-                # Reward cultivated Bethma fraction (total farm family participation)
-                objective_terms.append(8_000 * bid_mult * b_pct)
-                # Gentle reward for staple paddy once equity is served (OFC still wins under scarcity!)
-                objective_terms.append(450 * paddy_d10)
-                # Reward OFC adoption explicitly for drought resilience
-                objective_terms.append(350 * ofc_d10)
-                # Encourage >= 25% Bethma on return-flow-dependent tanks whenever feasible
-                if can_support_25 and lb_bethma == 0:
-                    meets_25 = model.NewBoolVar(f"meets_25_{tid}")
-                    model.Add(b_pct >= 25).OnlyEnforceIf(meets_25)
-                    model.Add(b_pct < 25).OnlyEnforceIf(meets_25.Not())
-                    objective_terms.append(250_000 * meets_25)
-                # Small penalty on unnecessary cascade transfer so water is only transferred to help equity
+                # What is grown: hectares, paddy valued a little above other field crops per hectare. Under
+                # scarcity OFC still wins because it needs about a third of paddy's water per hectare.
+                objective_terms.append(900 * paddy_d10)
+                objective_terms.append(700 * ofc_d10)
+                # Farm-family participation: every society's share of its own command area counts.
+                objective_terms.append(4_000 * bid_mult * b_pct)
+                # Bethma's founding rule: at least a quarter of every command area whenever the tank's
+                # own water plus what upstream tanks can share allows it.
+                meets_25 = model.NewBoolVar(f"meets_25_{tid}")
+                model.Add(b_pct >= 25).OnlyEnforceIf(meets_25)
+                objective_terms.append(300_000 * meets_25)
+                # Small cost on transfers, so water only moves downstream when it grows more there
                 objective_terms.append(-1 * tr_var)
 
-            # Cascade-wide equity objective: Rawlsian maximin + spread minimization (drives Gini down!)
-            if bethma_pct_vars:
-                all_b = list(bethma_pct_vars.values())
-                min_b = model.NewIntVar(0, 100, "min_bethma_pct")
-                max_b = model.NewIntVar(0, 100, "max_bethma_pct")
-                model.AddMinEquality(min_b, all_b)
-                model.AddMaxEquality(max_b, all_b)
-                spread_b = model.NewIntVar(0, 100, "spread_bethma_pct")
-                model.Add(spread_b == max_b - min_b)
-
-                # Strongly lift the worst-off tail-end tank and compress head-tail inequity!
-                objective_terms.append(200_000 * min_b)
-                objective_terms.append(-120_000 * spread_b)
-
-                # L1 deviation from the cascade mean (O(N) variables; tracks the Gini numerator closely
-                # and scales to basins with hundreds of tanks, unlike pairwise gaps)
-                n_b = len(all_b)
-                sum_b = model.NewIntVar(0, 100 * n_b, "sum_bethma_pct")
-                model.Add(sum_b == sum(all_b))
-                for k, (b_tid, b_var) in enumerate(bethma_pct_vars.items()):
-                    dev = model.NewIntVar(0, 100 * n_b, f"dev_{k}_{b_tid}")
-                    model.Add(dev >= n_b * b_var - sum_b)
-                    model.Add(dev >= sum_b - n_b * b_var)
-                    objective_terms.append(-(18_000 * max(1, n_b - 1) // n_b) * dev)
+            # Equity comes from the quarter-share floor and from sharing water downstream, never from
+            # holding a well-stocked tank back to its driest neighbour's share (that wastes water).
 
             for margin_def in fb_penalty_terms:
                 objective_terms.append(-25_000 * margin_def)
@@ -1300,13 +1282,21 @@ class CascadeOptimizer:
         regime: RegimeMode,
         bids: Sequence[TankBidProposal] | None = None,
         available_crews: int = 2,
+        season_losses_m3: Mapping[TankId, float] | None = None,
+        allow_transfers: bool = True,
     ) -> CascadeOptimizationResult:
-        """Run full deterministic OR-Tools CP-SAT optimization for the cascade."""
+        """Run full deterministic OR-Tools CP-SAT optimization for the cascade.
+
+        `season_losses_m3` (Yala only): evaporation and seepage each tank will lose over the season, taken off
+        its water budget so a plan never counts water that will evaporate. `allow_transfers=False` keeps
+        Yala channel transfers between tanks out of the plan (for callers whose simulation cannot route them).
+        """
+        self._allow_transfers = allow_transfers
         specs_map = _normalize_specs(specs)
         states_map = _normalize_states(states)
         order, upstreams, downstream, depth = _topological_order(specs_map)
         contexts = self._build_physics_context(
-            order, upstreams, specs_map, states_map, forecast_rain_24h_mm, regime, bids
+            order, upstreams, specs_map, states_map, forecast_rain_24h_mm, regime, bids, season_losses_m3
         )
 
         core = self._solve_core(order, upstreams, downstream, contexts, regime)
