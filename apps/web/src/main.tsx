@@ -1,26 +1,20 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import "./styles/ds.css";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import "./styles/app.css";
 import { App } from "./App";
 
-// Apply persisted color-scheme override to <meta name="color-scheme"> immediately before first paint
-try {
-  const stored = window.localStorage.getItem("color-scheme");
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
-  if (meta && (stored === "light" || stored === "dark")) {
-    meta.content = stored;
-  }
-} catch {
-  // Ignore storage restrictions; fallback stays "light dark" (OS preference)
-}
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
+});
 
-const rootEl = document.getElementById("root");
-if (!rootEl) {
-  throw new Error("Root element #root not found in index.html");
-}
+const root = document.getElementById("root");
+if (!root) throw new Error("Missing #root element");
 
-createRoot(rootEl).render(
+createRoot(root).render(
   <StrictMode>
-    <App />
-  </StrictMode>
+    <QueryClientProvider client={queryClient}>
+      <App />
+    </QueryClientProvider>
+  </StrictMode>,
 );

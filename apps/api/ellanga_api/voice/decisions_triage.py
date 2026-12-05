@@ -377,13 +377,7 @@ def _analyze_image_turbidity(image_b64: str | None) -> dict[str, float]:
         r, g, b = pixels[:, 0], pixels[:, 1], pixels[:, 2]
         # Muddy Sri Lankan laterite/reddish-brown clay seepage chromaticity band:
         # R dominates G, G >= B, moderate luminance (not white sky or pure black).
-        is_muddy = (
-            (r >= 75.0)
-            & (r <= 215.0)
-            & (r > g + 8.0)
-            & (g >= b + 5.0)
-            & (b <= 135.0)
-        )
+        is_muddy = (r >= 75.0) & (r <= 215.0) & (r > g + 8.0) & (g >= b + 5.0) & (b <= 135.0)
         muddy_ratio = float(np.mean(is_muddy))
 
     return {

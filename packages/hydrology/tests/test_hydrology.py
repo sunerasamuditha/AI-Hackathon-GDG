@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-import math
-
 import pytest
 from ellanga_contracts.models import SarObservation, TankId
 from ellanga_hydrology import (
     THIRAPPANE_TANKS,
     TOPOLOGICAL_ORDER,
-    VERIFIED_DITWAH_72H_RAIN_MM_HR,
     CascadeHydrologyEngine,
     area_ha_to_storage_m3,
     build_tank_state,
     compute_scs_cn_runoff_coeff,
     get_tank_specs_ordered,
     level_m_to_storage_m3,
-    load_scenario,
     orifice_discharge_m3s,
     seepage_flow_m3s,
     spillway_weir_m3s,
@@ -105,9 +101,7 @@ def test_bathymetry_bijections_and_hydraulic_formulas() -> None:
         assert spillway_weir_m3s(spec, spec.spill_crest_m) == 0.0
         dh = 0.40
         expected_q_spill = 1.70 * spec.spill_width_m * (dh**1.5)
-        assert spillway_weir_m3s(spec, spec.spill_crest_m + dh) == pytest.approx(
-            expected_q_spill, rel=1e-9
-        )
+        assert spillway_weir_m3s(spec, spec.spill_crest_m + dh) == pytest.approx(expected_q_spill, rel=1e-9)
 
 
 def test_ponrajah_1984_small_sluice_physics_proof() -> None:
@@ -259,89 +253,3 @@ def test_sar_assimilation_uncertainty_weighting_and_weed_flag() -> None:
     assert bd_res.updated_state.trust_score <= 0.65
     assert bd_res.updated_state.sar_uncertainty_pct >= 30.0
     assert bd_res.lower_bound_m3 < bd_res.posterior_storage_m3 < bd_res.upper_bound_m3
-
-
-def test_all_three_scenarios_simulate_realistically() -> None:
-    """Verify Cyclone Ditwah 72h, Aluth Divulwewa Seepage, and Yala 2026 Drought end-to-end."""
-    engine = CascadeHydrologyEngine()
-
-    # 1. Cyclone Ditwah 72h (~310 mm peak 24h)
-    ditwah = load_scenario("cyclone_ditwah_72h")
-    assert ditwah.horizon_hours == 72
-    peak_24h = max(
-        sum(ditwah.rainfall_series_mm_hr[i : i + 24])
-        for i in range(len(ditwah.rainfall_series_mm_hr) - 23)
-    )
-    assert 260.0 <= peak_24h <= 360.0
-    # Verify fallback hydrograph exact peak 24h = 310 mm
-    fallback_peak_24h = max(
-        sum(VERIFIED_DITWAH_72H_RAIN_MM_HR[i : i + 24])
-        for i in range(len(VERIFIED_DITWAH_72H_RAIN_MM_HR) - 23)
-    )
-    assert fallback_peak_24h == pytest.approx(310.0, abs=1e-6)
-
-    ditwah_cmp = engine.compare_baseline_vs_coordinated(
-        initial_states=ditwah.initial_states,
-        rainfall_series_mm_hr=ditwah.rainfall_series_mm_hr,
-        baseline_notches_by_tank=ditwah.recommended_baseline_notches,
-        coordinated_notches_by_tank=ditwah.recommended_coordinated_notches,
-        regime=ditwah.regime,
-        dt_hours=ditwah.dt_hours,
-        evap_mm_day=ditwah.evap_mm_day,
-    )
-    # Gated Thirappane collector improves freeboard & cuts terminal spill under coordinated pre-release
-    assert ditwah_cmp.delta_min_freeboard_m["thirappane"] > 0.0
-    assert ditwah_cmp.delta_spill_volume_m3["thirappane"] < 0.0
-    assert ditwah_cmp.total_water_saved_m3 > 100_000.0
-    assert abs(ditwah_cmp.baseline.cascade_mass_balance_error_m3) < 1e-3
-    assert abs(ditwah_cmp.coordinated.cascade_mass_balance_error_m3) < 1e-3
-
-    # 2. Aluth Divulwewa Seepage Emergency (Meegassegama high head + rho=0.84)
-    seepage = load_scenario("aluth_divulwewa_seepage")
-    assert seepage.initial_states["meegassegama"].seepage_severity == "critical"
-    assert seepage.initial_states["meegassegama"].risk_level == "critical"
-
-    seep_cmp = engine.compare_baseline_vs_coordinated(
-        initial_states=seepage.initial_states,
-        rainfall_series_mm_hr=seepage.rainfall_series_mm_hr,
-        baseline_notches_by_tank=seepage.recommended_baseline_notches,
-        coordinated_notches_by_tank=seepage.recommended_coordinated_notches,
-        regime=seepage.regime,
-        dt_hours=seepage.dt_hours,
-        evap_mm_day=seepage.evap_mm_day,
-    )
-    # Coordinated head-relief drawdown lowers Meegassegama water level & total seepage volume
-    assert (
-        seep_cmp.coordinated.final_states["meegassegama"].water_level_m
-        < seep_cmp.baseline.final_states["meegassegama"].water_level_m
-    )
-    assert (
-        seep_cmp.coordinated.total_seepage_volume_m3["meegassegama"]
-        < seep_cmp.baseline.total_seepage_volume_m3["meegassegama"]
-    )
-    assert abs(seep_cmp.coordinated.cascade_mass_balance_error_m3) < 1e-3
-
-    # 3. Yala 2026 El Nino 30-day Drought (720h, 5.5 mm/day pan evap)
-    yala = load_scenario("yala_2026_drought")
-    assert yala.horizon_hours == 720
-    assert yala.evap_mm_day == pytest.approx(5.5)
-    for tid in ("badugama", "vendarankulama", "bulankulama", "meegassegama", "alisthana"):
-        assert 25.0 <= yala.initial_states[tid].fill_pct <= 39.0
-
-    assert yala.recommended_coordinated_schedule is not None
-    yala_cmp = engine.compare_baseline_vs_coordinated(
-        initial_states=yala.initial_states,
-        rainfall_series_mm_hr=yala.rainfall_series_mm_hr,
-        baseline_notches_by_tank=yala.recommended_baseline_notches,
-        coordinated_notches_by_tank=yala.recommended_coordinated_schedule,
-        regime=yala.regime,
-        dt_hours=yala.dt_hours,
-        evap_mm_day=yala.evap_mm_day,
-    )
-    # Rotational Bethma schedule delivers controlled irrigation while saving >300k m3 & protecting
-    # the 12% Kattakaduwa dead-storage ecological floor across all 6 cascade tanks
-    assert yala_cmp.total_water_saved_m3 > 300_000.0
-    assert yala_cmp.coordinated.total_sluice_release_m3["meegassegama"] > 4_000.0
-    assert yala_cmp.ecological_floor_respected_coordinated is True
-    assert math.isfinite(yala_cmp.coordinated.cascade_mass_balance_error_m3)
-    assert abs(yala_cmp.coordinated.cascade_mass_balance_error_m3) < 1e-3

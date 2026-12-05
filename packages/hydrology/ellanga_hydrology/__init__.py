@@ -1,4 +1,4 @@
-"""Ellanga Hydrology Core — Deterministic IWMI RR-48 Thirappane 6-Tank Cascade Engine."""
+"""Ellanga hydrology: mass-conserving tank-cascade water balance (engine), tank physics, basin scenarios."""
 
 from ellanga_hydrology.engine import (
     BASE_SEEPAGE_MM_DAY,
@@ -15,13 +15,7 @@ from ellanga_hydrology.engine import (
     compute_scs_cn_runoff_coeff,
     estimate_hours_to_spill,
     seepage_flow_m3s,
-)
-from ellanga_hydrology.scenarios import (
-    ALUTH_DIVULWEWA_48H_RAIN_MM_HR,
-    VERIFIED_DITWAH_72H_RAIN_MM_HR,
-    ScenarioDefinition,
-    ScenarioKey,
-    load_scenario,
+    topological_sort,
 )
 from ellanga_hydrology.thirappane import (
     GRAVITY_M_S2,
@@ -39,7 +33,6 @@ from ellanga_hydrology.thirappane import (
 )
 
 __all__ = [
-    "ALUTH_DIVULWEWA_48H_RAIN_MM_HR",
     "BASE_SEEPAGE_MM_DAY",
     "GRAVITY_M_S2",
     "ORIFICE_CD",
@@ -47,14 +40,11 @@ __all__ = [
     "REGIME_SCS_CN_PARAMS",
     "THIRAPPANE_TANKS",
     "TOPOLOGICAL_ORDER",
-    "VERIFIED_DITWAH_72H_RAIN_MM_HR",
     "WEIR_COEFF_CW",
     "CascadeComparisonResult",
     "CascadeHydrologyEngine",
     "HorizonSimulationResult",
     "SarAssimilationResult",
-    "ScenarioDefinition",
-    "ScenarioKey",
     "SmallSluicePhysicsProof",
     "area_ha_to_storage_m3",
     "build_tank_state",
@@ -64,10 +54,10 @@ __all__ = [
     "estimate_hours_to_spill",
     "get_tank_specs_ordered",
     "level_m_to_storage_m3",
-    "load_scenario",
     "orifice_discharge_m3s",
     "seepage_flow_m3s",
     "spillway_weir_m3s",
     "storage_to_area_ha",
     "storage_to_level_m",
+    "topological_sort",
 ]

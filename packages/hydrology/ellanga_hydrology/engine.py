@@ -33,7 +33,7 @@ from ellanga_hydrology.thirappane import (
     TOPOLOGICAL_ORDER,
     area_ha_to_storage_m3,
     orifice_discharge_m3s,
-    spillway_weir_m3s,
+    spill_volume_m3,
     storage_to_area_ha,
     storage_to_level_m,
 )
@@ -118,6 +118,10 @@ class HorizonSimulationResult(BaseModel):
     total_return_flow_m3: dict[TankId, float]
     mass_balance_error_m3: dict[TankId, float]
     cascade_mass_balance_error_m3: float
+    storage_series_m3: dict[TankId, list[float]] = Field(default_factory=dict)
+    spill_series_m3s: dict[TankId, list[float]] = Field(default_factory=dict)
+    sluice_series_m3s: dict[TankId, list[float]] = Field(default_factory=dict)
+    inflow_series_m3s: dict[TankId, list[float]] = Field(default_factory=dict)
 
 
 class CascadeComparisonResult(BaseModel):
@@ -147,7 +151,36 @@ def compute_scs_cn_runoff_coeff(antecedent_rain_mm: float, regime: RegimeMode) -
     ia_mm = 0.2 * s_mm
     p_eff = max(antecedent_rain_mm - ia_mm, 0.0)
     scs_marginal = 1.0 - (s_mm / (p_eff + s_mm)) ** 2
-    return float(c_min + (c_max - c_min) * np.clip(scs_marginal, 0.0, 1.0))
+    return float(c_min + (c_max - c_min) * min(1.0, max(0.0, scs_marginal)))
+
+
+def topological_sort(tanks: Mapping[TankId, TankStaticSpec]) -> list[TankId]:
+    """Upstream-to-downstream order for any cascade forest (Kahn's algorithm); raises on cycles."""
+    downstream: dict[TankId, TankId | None] = {}
+    indegree: dict[TankId, int] = {tid: 0 for tid in tanks}
+    for tid, spec in tanks.items():
+        d = spec.downstream_id if spec.downstream_id in tanks else None
+        downstream[tid] = d
+    for tid, spec in tanks.items():
+        for up in spec.upstream_ids:
+            if up in tanks and downstream.get(up) is None:
+                downstream[up] = tid
+    for d in downstream.values():
+        if d is not None:
+            indegree[d] += 1
+    ready = sorted(tid for tid, deg in indegree.items() if deg == 0)
+    order: list[TankId] = []
+    while ready:
+        cur = ready.pop(0)
+        order.append(cur)
+        nxt = downstream[cur]
+        if nxt is not None:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                ready.append(nxt)
+    if len(order) != len(tanks):
+        raise ValueError("Cascade topology contains a cycle; check downstream links")
+    return order
 
 
 def seepage_flow_m3s(spec: TankStaticSpec, storage_m3: float, bund_fragility_rho: float) -> float:
@@ -162,7 +195,7 @@ def seepage_flow_m3s(spec: TankStaticSpec, storage_m3: float, bund_fragility_rho
     level_m = storage_to_level_m(spec, storage_m3)
     area_m2 = storage_to_area_ha(spec, storage_m3) * 10_000.0
     h_norm = max(level_m / spec.max_depth_m, 0.0)
-    rho = float(np.clip(bund_fragility_rho, 0.0, 1.0))
+    rho = min(1.0, max(0.0, float(bund_fragility_rho)))
     fragility_mult = 1.0 + 4.0 * rho + 18.0 * (rho**2.5)
     seep_rate_m_s = (BASE_SEEPAGE_MM_DAY / (1000.0 * 86_400.0)) * (h_norm**1.5) * fragility_mult
     return area_m2 * seep_rate_m_s
@@ -225,9 +258,7 @@ def classify_risk_level(
 
     # 1. Flood / overtopping / spill hazard
     design_freeboard = spec.bund_crest_m - spec.spill_crest_m
-    if freeboard_m <= 0.25 or (
-        hours_to_spill is not None and hours_to_spill <= 3.0 and freeboard_m <= 0.45
-    ):
+    if freeboard_m <= 0.25 or (hours_to_spill is not None and hours_to_spill <= 3.0 and freeboard_m <= 0.45):
         _raise("critical")
     elif (
         freeboard_m <= 0.55
@@ -338,7 +369,12 @@ class CascadeHydrologyEngine:
         topological_order: Sequence[TankId] | None = None,
     ) -> None:
         self.tanks: dict[TankId, TankStaticSpec] = dict(tanks or THIRAPPANE_TANKS)
-        self.order: list[TankId] = list(topological_order or TOPOLOGICAL_ORDER)
+        if topological_order is not None:
+            self.order: list[TankId] = list(topological_order)
+        elif tanks is None:
+            self.order = list(TOPOLOGICAL_ORDER)
+        else:
+            self.order = topological_sort(self.tanks)
         self._validate_topology()
 
     def _validate_topology(self) -> None:
@@ -349,12 +385,9 @@ class CascadeHydrologyEngine:
             spec = self.tanks[tid]
             for up_id in spec.upstream_ids:
                 if up_id not in order_index or order_index[up_id] >= order_index[tid]:
-                    raise ValueError(
-                        f"Topological violation: upstream '{up_id}' must precede '{tid}'"
-                    )
+                    raise ValueError(f"Topological violation: upstream '{up_id}' must precede '{tid}'")
             if spec.downstream_id is not None and (
-                spec.downstream_id not in order_index
-                or order_index[spec.downstream_id] <= order_index[tid]
+                spec.downstream_id not in order_index or order_index[spec.downstream_id] <= order_index[tid]
             ):
                 raise ValueError(
                     f"Topological violation: downstream '{spec.downstream_id}' must follow '{tid}'"
@@ -376,9 +409,7 @@ class CascadeHydrologyEngine:
         remain honest rather than silently collapsing.
         """
         if obs.tank_id != state.tank_id:
-            raise ValueError(
-                f"Tank mismatch: state is '{state.tank_id}' but SAR obs is '{obs.tank_id}'"
-            )
+            raise ValueError(f"Tank mismatch: state is '{state.tank_id}' but SAR obs is '{obs.tank_id}'")
         spec = self.tanks[state.tank_id]
 
         v_prior = max(0.0, float(state.storage_m3))
@@ -423,11 +454,7 @@ class CascadeHydrologyEngine:
         lower_bound_m3 = max(0.0, v_post - half_width_m3)
         upper_bound_m3 = v_post + half_width_m3
 
-        updated_trust = (
-            min(state.trust_score, 0.65)
-            if weed_flag
-            else min(1.0, max(state.trust_score, 0.90))
-        )
+        updated_trust = min(state.trust_score, 0.65) if weed_flag else min(1.0, max(state.trust_score, 0.90))
         degraded = bool(state.degraded_mode or weed_flag or effective_obs_pct >= 35.0)
         reported_sar_unc = min(60.0, max(posterior_pct, effective_obs_pct if weed_flag else posterior_pct))
 
@@ -554,15 +581,24 @@ class CascadeHydrologyEngine:
         *,
         evap_mm_day: float | None = None,
         return_flow_enabled: bool = True,
+        evap_series_mm_hr: Sequence[float] | Mapping[TankId, Sequence[float]] | None = None,
+        open_water_coeff: float = 1.05,
+        record_states: bool = True,
+        substeps_high: int = 12,
+        substeps_low: int = 2,
     ) -> HorizonSimulationResult:
-        """Integrate the 6-tank IWMI RR-48 water-balance ODE over the full rainfall horizon."""
+        """Integrate the IWMI RR-48 cascade water-balance ODE over the rainfall horizon.
+
+        `evap_series_mm_hr` (reference ET0 per hour, shared or per tank) replaces the constant regime
+        evaporation when given; open-water evaporation = ET0 * `open_water_coeff`. With
+        `record_states=False` only compact numeric series and the final states are produced, which keeps
+        basin-scale runs (hundreds of tanks) fast.
+        """
         if dt_hours <= 0.0:
             raise ValueError("dt_hours must be strictly positive")
 
         if isinstance(initial_states, Mapping):
-            states_map: dict[TankId, TankDynamicState] = {
-                tid: initial_states[tid] for tid in self.order
-            }
+            states_map: dict[TankId, TankDynamicState] = {tid: initial_states[tid] for tid in self.order}
         else:
             by_id = {st.tank_id: st for st in initial_states}
             states_map = {tid: by_id[tid] for tid in self.order}
@@ -570,8 +606,7 @@ class CascadeHydrologyEngine:
         # Normalize rainfall series into per-tank lists of uniform length
         if isinstance(rainfall_series_mm_hr, Mapping):
             rain_by_tank: dict[TankId, list[float]] = {
-                tid: [max(0.0, float(r)) for r in rainfall_series_mm_hr[tid]]
-                for tid in self.order
+                tid: [max(0.0, float(r)) for r in rainfall_series_mm_hr[tid]] for tid in self.order
             }
             n_steps = len(rain_by_tank[self.order[0]])
             for tid in self.order:
@@ -602,6 +637,20 @@ class CascadeHydrologyEngine:
 
         evap_rate_mm_day = REGIME_EVAP_MM_DAY[regime] if evap_mm_day is None else max(0.0, evap_mm_day)
         evap_m_s = evap_rate_mm_day / (1000.0 * 86_400.0)
+        evap_by_tank: dict[TankId, list[float]] | None = None
+        if evap_series_mm_hr is not None:
+            if isinstance(evap_series_mm_hr, Mapping):
+                evap_by_tank = {
+                    tid: [max(0.0, float(x)) for x in evap_series_mm_hr[tid]] for tid in self.order
+                }
+            else:
+                shared_evap = [max(0.0, float(x)) for x in evap_series_mm_hr]
+                evap_by_tank = {tid: shared_evap for tid in self.order}
+            for tid in self.order:
+                if len(evap_by_tank[tid]) < n_steps:
+                    raise ValueError(
+                        f"Evaporation series for '{tid}' shorter than rainfall horizon ({n_steps})"
+                    )
 
         # Antecedent catchment wetness state per tank (mm)
         _, init_ant_mm, _, _ = REGIME_SCS_CN_PARAMS[regime]
@@ -613,12 +662,8 @@ class CascadeHydrologyEngine:
         rhos: dict[TankId, float] = {tid: float(states_map[tid].bund_fragility_rho) for tid in self.order}
 
         # Diagnostics accumulators
-        min_freeboard: dict[TankId, float] = {
-            tid: float(states_map[tid].freeboard_m) for tid in self.order
-        }
-        peak_level: dict[TankId, float] = {
-            tid: float(states_map[tid].water_level_m) for tid in self.order
-        }
+        min_freeboard: dict[TankId, float] = {tid: float(states_map[tid].freeboard_m) for tid in self.order}
+        peak_level: dict[TankId, float] = {tid: float(states_map[tid].water_level_m) for tid in self.order}
         peak_spill: dict[TankId, float] = {
             tid: float(states_map[tid].outflow_spill_m3s) for tid in self.order
         }
@@ -638,6 +683,10 @@ class CascadeHydrologyEngine:
         tot_ret_in: dict[TankId, float] = {tid: 0.0 for tid in self.order}
 
         trajectory: list[dict[TankId, TankDynamicState]] = [dict(states_map)]
+        storage_series: dict[TankId, list[float]] = {tid: [] for tid in self.order}
+        spill_series: dict[TankId, list[float]] = {tid: [] for tid in self.order}
+        sluice_series: dict[TankId, list[float]] = {tid: [] for tid in self.order}
+        inflow_series: dict[TankId, list[float]] = {tid: [] for tid in self.order}
         cur_states: dict[TankId, TankDynamicState] = dict(states_map)
 
         base_ts: dict[TankId, datetime] = {
@@ -656,8 +705,10 @@ class CascadeHydrologyEngine:
                 storages[tid] >= 0.90 * self.tanks[tid].capacity_m3 or step_rain[tid] >= 5.0
                 for tid in self.order
             )
-            n_sub = max(12, int(math.ceil(dt_hours * 12))) if high_dynamics else max(
-                2, int(math.ceil(dt_hours * 2))
+            n_sub = (
+                max(substeps_high, int(math.ceil(dt_hours * substeps_high)))
+                if high_dynamics
+                else max(substeps_low, int(math.ceil(dt_hours * substeps_low)))
             )
             dt_sub = dt_sec_total / n_sub
             sub_decay = decay_factor ** (1.0 / n_sub)
@@ -709,7 +760,12 @@ class CascadeHydrologyEngine:
                     area_eval_m2 = storage_to_area_ha(spec, 0.5 * (v_cur + v_after_in)) * 10_000.0
 
                     # 1. Evaporation and head/fragility-dependent seepage (bounded by available volume)
-                    evap_demand = area_eval_m2 * evap_m_s * dt_sub
+                    evap_rate = (
+                        evap_by_tank[tid][step_idx] * open_water_coeff / 3_600_000.0
+                        if evap_by_tank is not None
+                        else evap_m_s
+                    )
+                    evap_demand = area_eval_m2 * evap_rate * dt_sub
                     seep_demand = seepage_flow_m3s(spec, 0.5 * (v_cur + v_after_in), rhos[tid]) * dt_sub
                     nat_loss_demand = evap_demand + seep_demand
                     if nat_loss_demand > v_after_in and nat_loss_demand > 0.0:
@@ -722,10 +778,8 @@ class CascadeHydrologyEngine:
 
                     v_rem = max(0.0, v_after_in - evap_actual - seep_actual)
 
-                    # 2. Ungated wana weir spill (only removes volume above FSL)
-                    spill_q = spillway_weir_m3s(spec, h_eval)
-                    max_spill_vol = max(0.0, v_rem - spec.capacity_m3)
-                    spill_actual = min(spill_q * dt_sub, max_spill_vol)
+                    # 2. Ungated wana weir spill: exact weir recession over the sub-step, only above FSL
+                    spill_actual = spill_volume_m3(spec, v_rem, dt_sub)
                     v_rem = max(0.0, v_rem - spill_actual)
 
                     # 3. Sorowwa / gated sluice release (respects hard Kattakaduwa dead-storage sill)
@@ -770,50 +824,65 @@ class CascadeHydrologyEngine:
                         peak_spill[tid] = spill_rate_sub
                         peak_spill_hr[tid] = round(elapsed_hr, 2)
 
-            # Emit hourly TankDynamicState snapshots
-            next_step_states: dict[TankId, TankDynamicState] = {}
             for tid in self.order:
-                spec = self.tanks[tid]
-                prev = cur_states[tid]
-                next_ts = (base_ts[tid] + timedelta(hours=(step_idx + 1) * dt_hours)).isoformat()
-                next_step_states[tid] = build_tank_state(
-                    spec=spec,
-                    timestamp_iso=next_ts,
-                    storage_m3=storages[tid],
-                    inflow_m3s=step_inflow_vol[tid] / dt_sec_total,
-                    outflow_sluice_m3s=step_sluice_vol[tid] / dt_sec_total,
-                    outflow_spill_m3s=step_spill_vol[tid] / dt_sec_total,
-                    return_flow_in_m3s=step_ret_in_vol[tid] / dt_sec_total,
-                    rainfall_mm_hr=step_rain[tid],
-                    sluice_notch=step_notches[tid],
-                    bund_fragility_rho=rhos[tid],
-                    regime=regime,
-                    sar_last_pass_iso=prev.sar_last_pass_iso,
-                    sar_uncertainty_pct=prev.sar_uncertainty_pct,
-                    telemetry_source=prev.telemetry_source,
-                    trust_score=prev.trust_score,
-                    degraded_mode=prev.degraded_mode,
-                    evap_and_seep_m3s=step_evap_seep_vol[tid] / dt_sec_total,
-                )
+                storage_series[tid].append(round(storages[tid], 2))
+                spill_series[tid].append(round(step_spill_vol[tid] / dt_sec_total, 5))
+                sluice_series[tid].append(round(step_sluice_vol[tid] / dt_sec_total, 5))
+                inflow_series[tid].append(round(step_inflow_vol[tid] / dt_sec_total, 5))
 
-            cur_states = next_step_states
-            trajectory.append(next_step_states)
+            # Emit hourly TankDynamicState snapshots (only the final step in compact mode)
+            if record_states or step_idx == n_steps - 1:
+                next_step_states: dict[TankId, TankDynamicState] = {}
+                for tid in self.order:
+                    spec = self.tanks[tid]
+                    prev = cur_states[tid]
+                    next_ts = (base_ts[tid] + timedelta(hours=(step_idx + 1) * dt_hours)).isoformat()
+                    next_step_states[tid] = build_tank_state(
+                        spec=spec,
+                        timestamp_iso=next_ts,
+                        storage_m3=storages[tid],
+                        inflow_m3s=step_inflow_vol[tid] / dt_sec_total,
+                        outflow_sluice_m3s=step_sluice_vol[tid] / dt_sec_total,
+                        outflow_spill_m3s=step_spill_vol[tid] / dt_sec_total,
+                        return_flow_in_m3s=step_ret_in_vol[tid] / dt_sec_total,
+                        rainfall_mm_hr=step_rain[tid],
+                        sluice_notch=step_notches[tid],
+                        bund_fragility_rho=rhos[tid],
+                        regime=regime,
+                        sar_last_pass_iso=prev.sar_last_pass_iso,
+                        sar_uncertainty_pct=prev.sar_uncertainty_pct,
+                        telemetry_source=prev.telemetry_source,
+                        trust_score=prev.trust_score,
+                        degraded_mode=prev.degraded_mode,
+                        evap_and_seep_m3s=step_evap_seep_vol[tid] / dt_sec_total,
+                    )
+
+                cur_states = next_step_states
+                trajectory.append(next_step_states)
 
         # Compute exact per-tank and whole-cascade mass balance residuals
         mass_err: dict[TankId, float] = {}
         for tid in self.order:
             delta_v = storages[tid] - initial_storages[tid]
-            net_flux = (
-                tot_inflow[tid] - tot_evap[tid] - tot_seep[tid] - tot_sluice[tid] - tot_spill[tid]
-            )
+            net_flux = tot_inflow[tid] - tot_evap[tid] - tot_seep[tid] - tot_sluice[tid] - tot_spill[tid]
             mass_err[tid] = round(delta_v - net_flux, 9)
 
         terminal_ids = [tid for tid in self.order if self.tanks[tid].downstream_id is None]
         cascade_delta_v = sum(storages[tid] - initial_storages[tid] for tid in self.order)
         cascade_external_in = sum(tot_direct_runoff[tid] for tid in self.order)
         cascade_losses = sum(tot_evap[tid] + tot_seep[tid] for tid in self.order)
+        # Sluice water leaves the cascade except the return-flow share that reaches a downstream tank;
+        # a terminal tank's return flow drains out of the system entirely.
         cascade_consumed_irrig = sum(
-            (1.0 - (self.tanks[tid].return_flow_frac if return_flow_enabled else 0.0)) * tot_sluice[tid]
+            (
+                1.0
+                - (
+                    self.tanks[tid].return_flow_frac
+                    if return_flow_enabled and self.tanks[tid].downstream_id is not None
+                    else 0.0
+                )
+            )
+            * tot_sluice[tid]
             for tid in self.order
         )
         cascade_terminal_spill = sum(tot_spill[tid] for tid in terminal_ids)
@@ -842,6 +911,10 @@ class CascadeHydrologyEngine:
             total_return_flow_m3={tid: round(tot_ret_in[tid], 2) for tid in self.order},
             mass_balance_error_m3=mass_err,
             cascade_mass_balance_error_m3=cascade_err,
+            storage_series_m3=storage_series,
+            spill_series_m3s=spill_series,
+            sluice_series_m3s=sluice_series,
+            inflow_series_m3s=inflow_series,
         )
 
     def compare_baseline_vs_coordinated(
@@ -882,9 +955,7 @@ class CascadeHydrologyEngine:
             for tid in self.order
         }
         delta_spill_vol = {
-            tid: round(
-                coordinated.total_spill_volume_m3[tid] - baseline.total_spill_volume_m3[tid], 2
-            )
+            tid: round(coordinated.total_spill_volume_m3[tid] - baseline.total_spill_volume_m3[tid], 2)
             for tid in self.order
         }
 

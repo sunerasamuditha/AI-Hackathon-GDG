@@ -103,6 +103,19 @@ class Settings(BaseModel):
     a2a_base_url: str = "http://localhost:8000"
     sqlite_path: str = ""
 
+    # --- Ellanga 2.0: Vertex AI, Maps, Weather, Earth Engine, basin data ---
+    google_cloud_project: str = ""
+    google_cloud_location: str = "global"
+    use_vertexai: bool = False
+    maps_browser_key: str = ""
+    weather_api_key: str = ""
+    ee_project: str = ""
+    basin_data_dir: str = ""
+    cache_dir: str = ""
+    store_backend: str = "memory"
+    prewarm_ai: bool = True
+    firestore_db: str = "(default)"
+
     @property
     def has_live_gemini_key(self) -> bool:
         """Return True iff a non-placeholder Gemini API key is configured."""
@@ -118,6 +131,25 @@ class Settings(BaseModel):
         """Return True iff a non-placeholder GCP project ID is configured."""
         cleaned = self.gcp_project_id.strip()
         return bool(cleaned) and cleaned.lower() not in _PLACEHOLDER_MARKERS
+
+    @property
+    def resolved_basin_data_dir(self) -> Path:
+        if self.basin_data_dir.strip():
+            return Path(self.basin_data_dir).expanduser()
+        return find_repo_root() / "pipeline" / "basin" / "data"
+
+    @property
+    def resolved_cache_dir(self) -> Path:
+        if self.cache_dir.strip():
+            return Path(self.cache_dir).expanduser()
+        import tempfile
+
+        return Path(tempfile.gettempdir()) / "ellanga-cache"
+
+    @property
+    def vertex_ready(self) -> bool:
+        """True when Gemini calls should go through Vertex AI with Application Default Credentials."""
+        return self.use_vertexai and bool(self.google_cloud_project.strip())
 
     @property
     def resolved_sqlite_path(self) -> Path:
@@ -145,8 +177,7 @@ class Settings(BaseModel):
             or "gemini-4-neon",
             model_decision=os.getenv("ELLANGA_MODEL_DECISION", "gemini-decision-1").strip()
             or "gemini-decision-1",
-            model_live=os.getenv("ELLANGA_MODEL_LIVE", "gemini-3.8-live").strip()
-            or "gemini-3.8-live",
+            model_live=os.getenv("ELLANGA_MODEL_LIVE", "gemini-3.8-live").strip() or "gemini-3.8-live",
             model_tts=os.getenv("ELLANGA_MODEL_TTS", "gemini-3.8-flash-tts").strip()
             or "gemini-3.8-flash-tts",
             model_embed=os.getenv("ELLANGA_MODEL_EMBED", "gemini-embedding-2").strip()
@@ -156,17 +187,11 @@ class Settings(BaseModel):
             enable_gcp_firestore=_parse_bool(os.getenv("ENABLE_GCP_FIRESTORE"), False),
             enable_gcp_bigquery=_parse_bool(os.getenv("ENABLE_GCP_BIGQUERY"), False),
             enable_model_armor=_parse_bool(os.getenv("ENABLE_MODEL_ARMOR"), False),
-            model_armor_template_id=os.getenv(
-                "MODEL_ARMOR_TEMPLATE_ID", "ellanga-safety-template"
-            ).strip()
+            model_armor_template_id=os.getenv("MODEL_ARMOR_TEMPLATE_ID", "ellanga-safety-template").strip()
             or "ellanga-safety-template",
             enable_gee_live=_parse_bool(os.getenv("ENABLE_GEE_LIVE"), False),
-            edge_hmac_secret=os.getenv(
-                "EDGE_HMAC_SECRET", "ellanga-local-dev-hmac-secret-rotate-in-prod"
-            ),
-            alert_signing_secret=os.getenv(
-                "ALERT_SIGNING_SECRET", "ellanga-local-dev-alert-signing-secret"
-            ),
+            edge_hmac_secret=os.getenv("EDGE_HMAC_SECRET", "ellanga-local-dev-hmac-secret-rotate-in-prod"),
+            alert_signing_secret=os.getenv("ALERT_SIGNING_SECRET", "ellanga-local-dev-alert-signing-secret"),
             enable_ollama_gateway=_parse_bool(os.getenv("ENABLE_OLLAMA_GATEWAY"), False),
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip()
             or "http://localhost:11434",
@@ -177,8 +202,25 @@ class Settings(BaseModel):
                 os.getenv("ELLANGA_CORS_ORIGINS"),
                 ["http://localhost:5173", "http://localhost:8080"],
             ),
-            a2a_base_url=os.getenv("ELLANGA_A2A_BASE_URL", "http://localhost:8000").rstrip("/"),
+            a2a_base_url=(
+                os.getenv("ELLANGA_PUBLIC_URL")
+                or os.getenv("ELLANGA_A2A_BASE_URL")
+                or "http://localhost:8000"
+            ).rstrip("/"),
             sqlite_path=os.getenv("ELLANGA_SQLITE_PATH", "").strip(),
+            google_cloud_project=(
+                os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT_ID") or ""
+            ).strip(),
+            google_cloud_location=os.getenv("GOOGLE_CLOUD_LOCATION", "global").strip() or "global",
+            use_vertexai=_parse_bool(os.getenv("GOOGLE_GENAI_USE_VERTEXAI"), False),
+            maps_browser_key=os.getenv("GOOGLE_MAPS_BROWSER_KEY", "").strip(),
+            weather_api_key=os.getenv("GOOGLE_WEATHER_API_KEY", "").strip(),
+            ee_project=(os.getenv("EE_PROJECT") or os.getenv("GOOGLE_CLOUD_PROJECT") or "").strip(),
+            basin_data_dir=os.getenv("ELLANGA_BASIN_DATA_DIR", "").strip(),
+            cache_dir=os.getenv("ELLANGA_CACHE_DIR", "").strip(),
+            store_backend=os.getenv("ELLANGA_STORE", "memory").strip().lower() or "memory",
+            prewarm_ai=_parse_bool(os.getenv("ELLANGA_PREWARM_AI"), True),
+            firestore_db=os.getenv("ELLANGA_FIRESTORE_DB", "(default)").strip() or "(default)",
         )
 
 

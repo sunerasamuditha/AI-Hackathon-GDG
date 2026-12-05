@@ -295,11 +295,7 @@ class TankKalmanFilter:
         residual = z - h_pred
         s_var = p00_pred + self.measurement_noise_var
 
-        moisture_delta = (
-            moisture - self._prev_moisture_pct
-            if self._prev_moisture_pct is not None
-            else 0.0
-        )
+        moisture_delta = moisture - self._prev_moisture_pct if self._prev_moisture_pct is not None else 0.0
 
         # 3. Innovation gating: reject instantaneous physically impossible jumps (|r_k| > 0.25 m)
         if abs(residual) > self.glitch_threshold_m:
@@ -539,9 +535,7 @@ class VirtualTankEmitter:
         resolved_device_id = device_id or f"{self.device_id_prefix}-{state.tank_id}"
         resolved_seq = self._next_seq(resolved_device_id, override_seq=seq_no)
         resolved_ts_ms = (
-            int(ts_epoch_ms)
-            if ts_epoch_ms is not None
-            else _iso_to_epoch_ms(state.timestamp_iso)
+            int(ts_epoch_ms) if ts_epoch_ms is not None else _iso_to_epoch_ms(state.timestamp_iso)
         )
 
         raw_level = (

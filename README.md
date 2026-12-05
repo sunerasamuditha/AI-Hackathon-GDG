@@ -1,130 +1,153 @@
-# Ellanga — Neuro-Symbolic Multi-Agent Digital Twin for Sri Lanka's Ancient Tank Cascades
+# Ellanga — flood warnings and fair water sharing for Sri Lanka's village tank cascades
 
-> **Track 2: Sustainability** · DevFest Sri Lanka 2026 AI Hackathon  
-> **One-line pitch:** Every village tank (*wewa* / *kulam*) in Sri Lanka's 2,000-year-old *Ellanga* cascade becomes a sovereign A2A agent paired with deterministic hydrology and Google OR-Tools CP-SAT — delivering domino-breach warnings, calibrated seepage crew triage, and 365-day *Yala* drought water sharing in Sinhala and authentic Sri Lankan Tamil, even offline.
+> DevFest Sri Lanka 2026 AI Hackathon · Track 2: Sustainability
+>
+> **Live app:** https://ellanga-vqnlbkvnjq-el.a.run.app · **Agent card (A2A):** `/.well-known/agent-card.json` · **MCP:** `/mcp/`
 
----
+Sri Lanka's dry zone runs on thousands of small village tanks (*wewa* in Sinhala, *kulam* in Tamil) linked into
+cascades: water spilling from one tank feeds the next. The system is centuries old and recognised by the FAO as a
+Globally Important Agricultural Heritage System. It is also coordinated village by village, so in a cyclone each
+tank fills and spills on its own, and in a drought each farmer society plants on its own.
 
-## Why Ellanga Exists (Verified 2025–2026 Sri Lankan Reality)
+Ellanga puts the whole basin around Anuradhapura on one screen: **249 real tanks** mapped from OpenStreetMap, real
+hourly rainfall, a water model of every tank, and an optimiser that plans each cascade within each tank's physical
+limits. Gemini explains the plan, writes spoken alerts in Sinhala, Tamil and English, triages field reports and photos,
+and answers questions using tools over the same data. An engineer approves every plan; Ellanga never operates a gate.
 
-- **Hydrological Whiplash:** Cyclone Ditwah (Nov 28, 2025; `492.2 mm` over Thirappane, `351.0 mm` 24h peak in Open-Meteo ERA5) damaged **1,599–1,777 minor irrigation tanks** nationwide (US\$4.1B total direct damage). Ten months later (Sept 2026), El Niño dropped **>80% of reservoirs below 50% capacity** (minor tanks <27%).
-- **The 80-Hectare Legal Blind Spot:** Under the Agrarian Development Act No. 46 of 2000, Sri Lanka's **14,421 working minor tanks** across **1,166 cascades** are governed village-by-village by independent Farmer Organizations (*Govi Samithi*) under DAD — with >99% lacking live telemetry or cascade-coupled coordination.
-- **Physics Honesty (Zero Hype):** A minor village *sorowwa* pipe (150–300 mm) discharges only `0.069–0.275 m³/s` (`2.0%–3.3%` of a 300 mm Ditwah deluge). Ellanga encodes Ponrajah (1984) physical caps directly into **OR-Tools CP-SAT** so agents **never** hallucinate impossible small-sluice flood drainage — instead switching automatically to **cascading domino-breach warning**, **Aluth Divulwewa-style seepage crew dispatch**, **gated collector pre-release**, and **365-day *Yala* *Bethma* water conservation**.
+![The basin on Google satellite imagery during the Cyclone Ditwah replay](docs/img/map.jpg)
 
----
+## What it shows
 
-## Architecture (4-Column Overview)
+| | Cyclone Ditwah, November 2025 (hindcast) | Yala drought, August–September 2026 |
+|---|---|---|
+| Input | Real hourly ERA5 rain; heaviest 24 h over the basin **347 mm** | Real ERA5 rain and evaporation, tank levels at season start |
+| When to act | The **archived 2-day forecast** (not the rain that later fell) triggers the plan **23 h before** heavy rain | Before planting |
+| Plan | Open **23 gated tanks** early; warn villages below small tanks, whose sluices cannot drain a cyclone | Bethma blocks and other field crops; daily sluice turns that follow the falling level |
+| Result | **Median 60 h** of warning before a tank comes close to its bund top (shortest 50 h); **12.9 million m³** less water leaves the basin; no tank is left worse off | **5,200 ha** can be grown (mostly other field crops) with about the same water that grows **1,173 ha** of paddy when each society plans conventionally; planting with no plan harvests **118 of 4,134 ha** as 202 tanks run dry |
 
-```mermaid
-flowchart LR
-    subgraph L1["1. Field, Edge & Earth Observation"]
-        E1["ESP32-S3 HTTPS+HMAC Node\n+ Wire-Identical Virtual Emitter\n(2-State Kinematic Kalman)"]
-        E2["Farmer Mobile PWA (Dexie)\nGemini 3.8 Live (Sinhala / SL-Tamil)\n+ Offline Outbox & Local Siren"]
-        E3["Open-Meteo Ditwah/Yala ERA5\nGEE Sentinel-1C/1D SAR + AlphaEarth\nCopernicus DEM GLO-90 (EPSG:32644)"]
-    end
+Every number above is produced by the code in this repository and checked by `make evals`
+(**22 of 22 checks pass**, see [evals/report.json](evals/report.json)).
 
-    subgraph L2["2. Security & Multi-Agent Core (ADK 2.15)"]
-        S1["Model Armor + Local Firewall\n+ 4 Runtime Guards (FM-01..FM-04)"]
-        S2["Gemini Decision-1 (v1beta)\nCalibrated 8-Item Seepage Rubric\n(0 Output Tokens)"]
-        S3["6x Govi Samithiya A2A Agents\n(Gemini 4 Hydrogen) +\nArbitrator (Gemini 4 Neon)"]
-    end
+## The app
 
-    subgraph L3["3. Wired FastMCP Deterministic Math"]
-        M1["IWMI RR-48 Coupled ODE\n6-Tank Thirappane Water Balance"]
-        M2["OR-Tools CP-SAT Optimizer\nDual-Regime Flood + Crew Routing\n+ Yala Bethma & <15 ms Counterfactuals"]
-        M3["Mandatory HITL Engineer Gate\n(Zero Autonomous Sluice Actuation)"]
-    end
+- **Map** — every tank on Google satellite imagery, coloured by status hour by hour, with a time slider over the real
+  rainfall, *with plan / without coordination* comparison, a Gemini situation brief, and a guided tour.
+- **Plan & approve** — each cascade's CP-SAT plan in plain language, the outcome for every tank, a Gemini explanation
+  on request, and a named approval that is recorded (Firestore on Cloud Run).
+- **Field app** (phone-first PWA) — report seepage or damage at a tank with text, voice dictation and a photo. Reports
+  are saved on the phone with no signal and sent when signal returns. Each report gets an urgency score and advice.
+- **How it works** — data sources, live Google AI status, how the comparisons are made, known limits, agent endpoints,
+  and safety checks visitors can try.
+- **Ask Ellanga** — a Google ADK agent with seven tools over the basin data and the live forecast, in three languages.
 
-    subgraph L4["4. Outputs & Verification"]
-        O1["Single-Origin 4-Face PWA\n2D Hydro-Graph + 3D DEM Twin\n+ Judge Sandbox & /evals"]
-        O2["SL-Tamil Lexical Safety Linter\n+ Gemini Embedding-2 (>=0.82)\n+ Gemini 3.8 Flash TTS Audio"]
-        O3["SQLite WAL + Optional Firestore\nOpenTelemetry Spans + Cloud Run"]
-    end
+The interface is fully trilingual (English, සිංහල, தமிழ்), works in light and dark, and is laid out for phones.
 
-    E1 --> S1
-    E2 --> S1 --> S2 --> S3
-    E3 --> M1
-    S3 --> M2 --> M3
-    M1 --> M2
-    M3 --> O1
-    M3 --> O2 --> E2
-    M3 --> O3
+| Plan & approve | Field app | Tamil, dark mode |
+|---|---|---|
+| ![Plan](docs/img/plan.png) | ![Field app](docs/img/field.png) | ![Tank in Tamil](docs/img/tank-ta.png) |
+
+## Google technology
+
+| Technology | What it does in Ellanga |
+|---|---|
+| **Gemini 4 Hydrogen** on **Vertex AI** | Spoken village alerts, plan explanations, multimodal field-report triage (photo + text), the assistant |
+| **Gemini 4 Neon** on Vertex AI | Situation briefs written only from the model's numbers (checked by an eval) |
+| **Gemini 3.8 Flash TTS** | Alerts read aloud in Sinhala, Tamil and English |
+| **Gemini Decisions API** (`gemini-decision-1`) | First choice for calibrated bund-safety triage; when it is unavailable the app says so and uses Hydrogen, then fixed offline rules |
+| **Agent Development Kit (ADK)** | The *Ask Ellanga* agent: tool use over the basin model and forecast, per-visitor sessions, budget callbacks |
+| **A2A protocol** | The same agent published for other agents (JSON-RPC, agent card at `/.well-known/agent-card.json`) |
+| **MCP** | The basin tools published as an MCP server at `/mcp/` for any MCP client |
+| **Google Maps JavaScript API** | Satellite basemap, tank outlines and labels (`@vis.gl/react-google-maps`) |
+| **Google Maps Platform Weather API** | Live 10-day hourly rainfall forecast for the basin (used by the assistant and the map) |
+| **OR-Tools CP-SAT** | Per-cascade flood and drought plans within sluice, drawdown, dead-storage and downstream-safety limits |
+| **Cloud Run**, **Cloud Build**, **Artifact Registry** | One container serving the web app, API, A2A and MCP; plans precomputed at build time |
+| **Secret Manager**, **Firestore** | API keys at runtime; durable approvals and field reports |
+| **Earth Engine** | Pipeline step ready (MERIT Hydro flow tracing, JRC water history, Open Buildings, Sentinel-1/2); not yet run, see limits |
+
+## How it works
+
+```
+OpenStreetMap ─┐                                   ┌─ Gemini on Vertex AI (briefs, alerts + voice,
+GeoNames ──────┤   pipeline/basin   ┌─ hydrology ─┐ │  explanations, triage) ─ grounded in model facts
+Open-Meteo ────┼─▶ registry.json ──▶│  engine     ├─┼─ ADK agent ─ A2A /a2a  ·  MCP /mcp
+Copernicus DEM ┤   (249 tanks,      │  CP-SAT     │ │
+(Earth Engine) ┘    18 groups)      └─ baselines ─┘ └─ FastAPI ─▶ React PWA (map, plan, field, lab)
+                                     plans cached by data + code fingerprint        Cloud Run · Firestore
 ```
 
----
+- **Water model** (`packages/hydrology`): every tank's balance hour by hour — rain on the water surface, catchment
+  runoff (SCS curve number with antecedent moisture), spill from upstream tanks, sluice releases and return flow,
+  evaporation and seepage. Spill uses the exact solution of weir recession, so small tanks with wide spillways stay
+  stable at any time step. The water books balance to within 10⁻⁷ m³.
+- **Optimiser** (`packages/optimizer`): CP-SAT per cascade. A release may never leave a downstream tank worse off than
+  doing nothing. The deterministic work limit means the same inputs always give the same plan.
+- **Planning** (`apps/api/ellanga_api/basin`): the flood plan opens gated tanks from the forecast trigger until the storm
+  passes; the drought plan comes from CP-SAT Bethma shares and crop choices, then is simulated with sluice turns that
+  follow each tank's level, against two baselines. Harvest follows the FAO-33 yield response to the water delivered.
+- **AI layer** (`apps/api/ellanga_api/ai`): every prompt gets only facts computed by the model; outputs are structured
+  (JSON schemas), cached by prompt, capped per day, and rate-limited per visitor. Tamil output passes a Sri Lankan Tamil
+  linter that rewrites Indian Tamil vocabulary (ஏரி → குளம்).
 
-## Live Computed Evaluation Benchmarks (`evals/latest_report.json`)
+## Honest about the data
 
-Every number below is computed deterministically from real physics, real OR-Tools CP-SAT solves, and real security/linguistic test suites (run `make evals` to reproduce):
+| Measured or observed | Estimated | Provisional |
+|---|---|---|
+| Tank outlines and areas (OpenStreetMap), village names (GeoNames), hourly rain and evaporation (ERA5), archived forecasts, live forecast (Weather API), point elevations (Copernicus) | Depth, capacity, sluice size and spillway width, from each tank's area with published size rules | Which tank drains into which (nearest lower tank within 4 km that is at least a quarter of its size) until Earth Engine flow tracing runs |
 
-| Evaluation Suite | Metric | Baseline | **Ellanga** | Verification Proof |
-| :--- | :--- | :---: | :---: | :--- |
-| **Cyclone Ditwah 72h Hindcast** *(Real ERA5: 492.2 mm / 351 mm 24h peak)* | Thirappane Terminal Spill Timing | `32.08 h` | **`52.17 h` (`+20.09 h` delay)** | `packages/hydrology/ellanga_hydrology/engine.py` |
-| **Cyclone Ditwah 72h Hindcast** | Terminal Spill Volume Reduced | — | **`861,800 m³` cut** | `evals/run_evals.py` |
-| **Ponrajah 1984 Physics Honesty** | Minor-Tank 24h Sluice vs. Storm | Naive LLM claims drain | **`2.03%–2.80%` (Refuses futile drain)** | `packages/optimizer/ellanga_optimizer/solver.py` |
-| **CP-SAT Speed & Counterfactuals** | Optimal Solve / Counterfactual Latency | — | **`23.1 ms` / `4.4 ms`** | `packages/optimizer/tests/test_optimizer.py` |
-| **Yala 2026 El Niño Drought** | Water Saved (*Bethma* + OFC `68.1 ha`) | Scattered paddy | **`794,023 m³` (`426,904 m³` 30d ODE)** | `evals/latest_report.json` |
-| **Yala 2026 Water Equity** | Head-vs-Tail Gini & *Kattakaduwa* Floor | `0.1752` | **`0.0659` (`-62.4%`) · `100%` floor** | `packages/optimizer/ellanga_optimizer/solver.py` |
-| **Reliability & Security (32 Cases)** | `FM-01..FM-04` + Model Armor Catch Rate | Silent failures | **`32 / 32 (100.0%)` · `0` silent drops** | `apps/api/ellanga_api/security.py` |
-| **Sri Lankan Tamil Safety (20 Cases)** | Indian-Tamil Drift (`ஏரி/கலிங்கல்/VAO`) | `100.0%` drift | **`0.0%` drift (`46` rewrites) · `0.994` fidelity** | `apps/api/ellanga_api/voice/lexical_guard.py` |
-| **Zero-Bypass Wiring Audit** | Live FastMCP Tools & A2A v1.0 Cards | — | **`6 / 6` MCP tools · `7 / 7` AgentCards** | `apps/api/ellanga_api/mcp_server.py` |
+Known limits are shown in the app: tank geometry below the water line is estimated, building counts below each tank
+need Google Open Buildings through Earth Engine, and the Sinhala and Tamil interface text is a Gemini translation
+awaiting native review.
 
----
+## Responsible AI
 
-## Judge Code Audit Map (Zero Mocks, Every Box Wired)
+- **People decide.** Plans are advice; approvals carry a name and the data version. No gate is operated by software.
+- **Grounded numbers.** Briefs and explanations receive only model facts; an eval traces every number Gemini writes
+  back to those facts (13 of 13 and 7 of 7 in the last run).
+- **Language safety.** Sinhala script checks and a Sri Lankan Tamil lexical linter on everything Gemini writes in Tamil.
+- **Prompt-injection firewall** in English, Sinhala and Tamil in front of every free-text input (Model Armor can be
+  switched on for production), per-visitor rate limits and a daily AI budget.
+- **Says when AI is unavailable** instead of inventing an answer; the field app keeps working offline with fixed rules.
+- **Minimal personal data.** Field reports store the tank, the text and the assessment; no names or phone numbers.
 
-| System Layer | Exact File Path |
-| :--- | :--- |
-| Frozen Shared Contracts (Pydantic v2) | `packages/contracts/ellanga_contracts/models.py` |
-| IWMI RR-48 Thirappane 6-Tank ODE & Ponrajah Proof | `packages/hydrology/ellanga_hydrology/engine.py` |
-| Google OR-Tools CP-SAT Dual-Regime Solver & Counterfactuals | `packages/optimizer/ellanga_optimizer/solver.py` |
-| Real Open-Meteo Ditwah/Yala, GEE Sentinel-1/AlphaEarth & Copernicus DEM | `pipeline/geo/` (`pipeline/geo/data/`) |
-| Wired FastMCP Server (`ellanga-hydrology-mcp`, 6 Tools) | `apps/api/ellanga_api/mcp_server.py` |
-| Google ADK 2.15 + A2A v1.0 6-Tank Mesh & Arbitrator | `apps/api/ellanga_api/agents/cascade_mesh.py` |
-| Model Armor & 4 Live Runtime Reliability Guards (`FM-01..FM-04`) | `apps/api/ellanga_api/security.py` |
-| `gemini-decision-1` Seepage Rubric, `gemini-3.8-live`, `gemini-3.8-flash-tts`, SL-Tamil Linter | `apps/api/ellanga_api/voice/` |
-| Signed HMAC-SHA256 Telemetry, 2-State Kalman Filter & ESP32-S3 Sketch | `apps/api/ellanga_api/edge/telemetry.py`, `firmware/esp32_tank_node/esp32_tank_node.ino` |
-| Single-Origin FastAPI + SSE + SPA Server | `apps/api/ellanga_api/main.py` |
-| 4-Face React 19 PWA + Dexie Offline + 2D Hydro-Graph + 3D Three.js DEM | `apps/web/src/` (`apps/web/src/spatial/`) |
-| Automated Benchmark Harness & Static Anti-Mock / Secret CI Gate | `evals/run_evals.py`, `scripts/verify_no_mocks.py`, `.github/workflows/ci.yml` |
-| Docker, Optional Offline `Ollama` (`gemma4:e2b`) Profile & Cloud Run + WIF | `Dockerfile`, `docker-compose.yml`, `infra/gcp/` |
+## Run it
 
----
-
-## Quick Start (Zero-Login Local or Docker)
-
-### 1. Local Development (Python 3.12 + `uv` + `pnpm`)
 ```bash
-cp .env.example .env            # Optional: add GEMINI_API_KEY (app runs deterministically offline too!)
-make bootstrap                  # Installs uv workspace + apps/web deps
-make dev                        # FastAPI :8000 + Vite PWA :5173
+make bootstrap                 # uv + pnpm installs
+cp .env.example .env           # optional keys; the app runs without them (AI features then say they are off)
+make dev                       # API on :8000, web app on :5173
+make check                     # secret/mock scan, lint, types, 63 tests
+make evals                     # physics, planning, data and safety checks -> evals/report.json
+docker compose up --build      # the judges' container on http://localhost:8080
+GCP_PROJECT_ID=... make deploy # Cloud Build + Cloud Run (infra/gcp/deploy.sh)
 ```
 
-### 2. Single-Origin Production Container (`http://localhost:8080`)
-```bash
-docker compose up --build
-# Optional: include local Ollama Gemma 4 E2B village-gateway container
-docker compose --profile offline-gateway up --build
+Environment (all optional): `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION=global`
+(Gemini on Vertex AI with Application Default Credentials), `GEMINI_API_KEY` (Decisions API),
+`GOOGLE_MAPS_BROWSER_KEY`, `GOOGLE_WEATHER_API_KEY`, `EE_PROJECT`.
+
+Rebuild the data with `make data` (OpenStreetMap, GeoNames, Open-Meteo; the Earth Engine step runs when the project
+is registered for Earth Engine). Regenerate Sinhala and Tamil UI text with `make translate`.
+
+## Repository
+
+```
+apps/api/ellanga_api/   FastAPI: basin service and planning, AI layer (Gemini, ADK, A2A), MCP server, routes
+apps/web/               React 19 + TypeScript + Vite PWA (map, plan, field app, lab, assistant, tour)
+packages/hydrology/     water-balance engine and tank physics
+packages/optimizer/     OR-Tools CP-SAT cascade planner
+packages/contracts/     shared Pydantic models
+pipeline/basin/         data pipeline -> pipeline/basin/data/registry.json
+evals/                  evaluation suite and report
+firmware/               ESP32-S3 water-level node (HMAC-signed telemetry to /api/edge/telemetry)
+infra/gcp/              Cloud Run deploy script
 ```
 
-### 3. Run All Verification Gates (Anti-Mock, Lint, Tests, Typecheck, Evals)
-```bash
-make verify-all
-make evals
-```
+## Data credits
 
-### 4. Deploy to Google Cloud Run (Gen2, `asia-south1`)
-See `infra/gcp/README.md` for Workload Identity Federation (`infra/gcp/setup_wif.sh`) and one-command Cloud Run deployment (`infra/gcp/deploy_cloud_run.sh`).
+Tank outlines © OpenStreetMap contributors (ODbL). Place names: GeoNames (CC BY 4.0). Weather: Open-Meteo
+(CC BY 4.0), ERA5 reanalysis from the Copernicus Climate Change Service. Elevation: Copernicus DEM GLO-90 via Open-Meteo.
+Basemap and forecast: Google Maps Platform.
 
----
+## AI tools used to build
 
-## Responsible AI & What's Next
-- **Hard Human-in-the-Loop Lock:** Every CP-SAT sluice plan remains `PENDING_HUMAN_APPROVAL` until an authorized Irrigation/DAD engineer or *Govi Samithiya* representative signs off; urgent breach warnings still dispatch immediately with HMAC-SHA256 integrity hashes.
-- **Model Armor & Prompt-Injection Defense:** All citizen voice/text inputs pass prompt-injection & actuator-override inspection before reaching any agent; LLMs never hold direct actuator authority.
-- **Linguistic Equity:** Equal Sinhala (*Kathika*) and Sri Lankan Tamil (`குளம்`, `வான்`, `மதகு`, `கிராம உத்தியோகத்தர்`) validation preventing Indian-Tamil lexical drift and enforcing `<=20 s` emergency comprehension budgets.
-- **Minimal Personal Data (PDPA Jan 1, 2027 Ready):** Zero raw citizen PII is stored in telemetry or cascade snapshots; opt-in phone routing is decoupled from public cascade hydrology.
-- **Next Steps:** Shadow-mode pilot on Thirappane Cascade with the Department of Agrarian Development (DAD), CRIWMP Cascade Management Committees (TCMCs), and IWMI Colombo validation.
-
-## AI Tools Used to Build
-- **Google Antigravity** (agent-first multi-agent orchestration, planning, parallel implementation, and verification)
-- **Google Gemini API & SDKs** (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-decision-1`, `gemini-3.8-live`, `gemini-3.8-flash-tts`, `gemini-embedding-2`, `google-adk`, `gemma4:e2b` optional offline gateway)
+<!-- Team: list the AI coding assistants you used (the hackathon asks for this). -->

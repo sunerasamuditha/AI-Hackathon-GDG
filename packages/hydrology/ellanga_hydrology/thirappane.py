@@ -338,3 +338,25 @@ def spillway_weir_m3s(spec: TankStaticSpec, level_m: float) -> float:
     if head_over_crest_m <= 0.0:
         return 0.0
     return WEIR_COEFF_CW * spec.spill_width_m * (head_over_crest_m**1.5)
+
+
+def spill_volume_m3(spec: TankStaticSpec, storage_m3: float, dt_s: float) -> float:
+    """Spill volume over one step from the exact solution of weir recession (stable for any step).
+
+    Above full supply level the stage is linear in storage, so with y the head over the wana crest,
+    dy/dt = -(C_w L / A) y^1.5 integrates to y(t) = y0 / (1 + 0.5 (C_w L / A) sqrt(y0) t)^2. An explicit
+    update on a small tank with a wide spillway can drain the whole surplus in one step and send an
+    artificial pulse down the cascade; the closed form cannot overshoot and never drains below FSL.
+    """
+    excess = storage_m3 - spec.capacity_m3
+    if excess <= 0.0 or dt_s <= 0.0 or spec.spill_width_m <= 0.0:
+        return 0.0
+    area_m2 = max(spec.fsl_area_ha * 10_000.0, 1.0)
+    offset_m = spec.max_depth_m - spec.spill_crest_m  # head at FSL (0 when the crest is at FSL)
+    head0 = excess / area_m2 + offset_m
+    if head0 <= 0.0:
+        return 0.0
+    rate = WEIR_COEFF_CW * spec.spill_width_m / area_m2
+    head1 = head0 / (1.0 + 0.5 * rate * math.sqrt(head0) * dt_s) ** 2
+    left = max(0.0, (head1 - offset_m) * area_m2)
+    return max(0.0, excess - left)

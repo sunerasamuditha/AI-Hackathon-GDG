@@ -1,4 +1,4 @@
-name: Ellanga CI — Zero-Fake & Verification Gate
+name: Ellanga CI — secrets, lint, tests, web build
 
 on:
   push:
@@ -27,7 +27,12 @@ jobs:
       - run: uv sync --all-packages --dev
       - run: uv run python scripts/verify_no_mocks.py
       - run: uv run ruff check packages apps/api evals pipeline scripts
-      - run: uv run pytest -q
+      - run: uv run ruff format --check packages apps/api evals pipeline scripts
+      - run: uv run pytest -q -p no:cacheprovider
+        env:
+          GEMINI_API_KEY: ""
+          GOOGLE_GENAI_USE_VERTEXAI: "false"
+          ELLANGA_PREWARM_AI: "false"
 
   frontend:
     runs-on: ubuntu-latest

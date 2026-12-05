@@ -38,15 +38,13 @@ _TA_RIGHT = r"(?![\u0B80-\u0BFF])"
 
 _SINHALA_CONSONANTS = frozenset(chr(cp) for cp in range(0x0D9A, 0x0DC7))
 _SINHALA_INDEPENDENT_VOWELS = frozenset(chr(cp) for cp in range(0x0D85, 0x0D97))
-_SINHALA_DEPENDENT_VOWELS = frozenset(
-    [chr(cp) for cp in range(0x0DCF, 0x0DE0)] + [chr(0x0DF2), chr(0x0DF3)]
-)
-_SINHALA_ANUSVARA_VISARGA = frozenset({"\u0D82", "\u0D83"})
-_SINHALA_AL_LAKUNA = "\u0DCA"
-_ZWJ = "\u200D"
-_ZWNJ = "\u200C"
-_SINHALA_KOMBUWA = "\u0DD9"  # Can precede 0DCF/0DCA/0DDF in decomposed sequences
-_SINHALA_KOMBUWA_FOLLOWERS = frozenset({"\u0DCF", "\u0DCA", "\u0DDF"})
+_SINHALA_DEPENDENT_VOWELS = frozenset([chr(cp) for cp in range(0x0DCF, 0x0DE0)] + [chr(0x0DF2), chr(0x0DF3)])
+_SINHALA_ANUSVARA_VISARGA = frozenset({"\u0d82", "\u0d83"})
+_SINHALA_AL_LAKUNA = "\u0dca"
+_ZWJ = "\u200d"
+_ZWNJ = "\u200c"
+_SINHALA_KOMBUWA = "\u0dd9"  # Can precede 0DCF/0DCA/0DDF in decomposed sequences
+_SINHALA_KOMBUWA_FOLLOWERS = frozenset({"\u0dcf", "\u0dca", "\u0ddf"})
 
 
 class LexicalRewrite(BaseModel):
@@ -396,9 +394,7 @@ _SLOT_PATTERNS: dict[str, list[re.Pattern[str]]] = {
             re.IGNORECASE,
         ),
         re.compile(r"(?:පැය\s*\d+|\d+\s*පැය|මිනිත්තු|වහාම|දැන්|අද|රාත්‍රී|පෙර|තුළ)"),
-        re.compile(
-            r"(?:\d+\s*மணி|மணி\s*நேரத்திற்குள்|நிமிட|உடனடியாக|இப்போது|இன்று|இரவு|முன்|க்குள்)"
-        ),
+        re.compile(r"(?:\d+\s*மணி|மணி\s*நேரத்திற்குள்|நிமிட|உடனடியாக|இப்போது|இன்று|இரவு|முன்|க்குள்)"),
     ],
 }
 
@@ -539,12 +535,7 @@ _CONCEPT_MAP: dict[str, dict[str, tuple[str, ...]]] = {
 
 def is_valid_gemini_api_key(api_key: str | None = None) -> str | None:
     """Return a usable Gemini API key if present and non-placeholder, else None."""
-    resolved = (
-        api_key
-        or os.getenv("GEMINI_API_KEY")
-        or os.getenv("GOOGLE_API_KEY")
-        or ""
-    ).strip()
+    resolved = (api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     if len(resolved) < 20:
         return None
     lowered = resolved.lower()
@@ -635,7 +626,7 @@ def check_sinhala_zwj_integrity(text: str) -> tuple[bool, list[str]]:
         elif ch == _SINHALA_AL_LAKUNA:
             valid_after_consonant = prev_ch in _SINHALA_CONSONANTS
             valid_after_zwj = prev_ch == _ZWJ and idx >= 2 and normalized[idx - 2] in _SINHALA_CONSONANTS
-            valid_after_kombuwa = prev_ch in {_SINHALA_KOMBUWA, "\u0DDC"}
+            valid_after_kombuwa = prev_ch in {_SINHALA_KOMBUWA, "\u0ddc"}
             if not (valid_after_consonant or valid_after_zwj or valid_after_kombuwa):
                 issues.append(f"orphaned_sinhala_al_lakuna at index {idx}")
 
@@ -720,8 +711,12 @@ def audit_and_sanitize_alert(
     lang: AlertLang = "ta",
     *,
     require_four_slots: bool = True,
+    enforce_spoken_budget: bool = True,
 ) -> LexicalAuditResult:
     """Audit and sanitize an alert briefing for Sri Lankan linguistic safety and cognitive load.
+
+    `enforce_spoken_budget=False` keeps the vocabulary and script checks but drops the 45-word / 20 s
+    limit, for written text such as briefs and explanations that is not read out as an alert.
 
     - For `lang == "ta"`: rewrites Indian-Tamil vocabulary drift into authentic
       Sri Lankan Tamil irrigation terminology and verifies zero residual leaks.
@@ -771,7 +766,7 @@ def audit_and_sanitize_alert(
     passed = (
         len(remaining_terms) == 0
         and sinhala_zwj_valid
-        and within_budget
+        and (within_budget or not enforce_spoken_budget)
         and (not require_four_slots or (all_four and order_valid))
     )
 

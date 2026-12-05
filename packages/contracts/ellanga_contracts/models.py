@@ -11,16 +11,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-TankId = Literal[
-    "badugama",
-    "vendarankulama",
-    "bulankulama",
-    "meegassegama",
-    "alisthana",
-    "thirappane",
-]
+# Tank identifiers are registry keys (e.g. OSM-derived "way-123456"); the original Thirappane study
+# tanks keep their short names ("meegassegama", ...) in the legacy 6-tank specification.
+TankId = str
 
-TankTier = Literal["minor_dad", "collector_gated"]
+TankTier = Literal["minor_dad", "collector_gated", "major_id"]
 RegimeMode = Literal["maha_cyclone", "maha_moderate", "yala_drought"]
 RiskLevel = Literal["nominal", "watch", "warning", "critical"]
 TelemetrySource = Literal["esp32_live", "virtual_emitter", "sar_assimilated", "ode_shadow"]
@@ -63,6 +58,12 @@ class TankStaticSpec(BaseModel):
     has_gated_spillway: bool = False
     sar_weed_risk: Literal["low", "moderate", "high"] = "moderate"
     citation_note: str = "IWMI RR-48 (Jayatilaka et al., 2001/2003); Arumugam V=0.4*At*d"
+    # Basin registry fields (optional so the legacy 6-tank specification still validates)
+    cascade_id: str | None = None
+    size_class: Literal["minor", "medium", "major"] | None = None
+    elevation_m: float | None = None
+    buildings_downstream: int | None = None
+    provenance: dict[str, str] = Field(default_factory=dict)
 
 
 class SarObservation(BaseModel):
@@ -70,13 +71,13 @@ class SarObservation(BaseModel):
 
     tank_id: TankId
     pass_iso: str
-    satellite: Literal["Sentinel-1C", "Sentinel-1D"] = "Sentinel-1C"
+    satellite: str = "Sentinel-1C"
     water_area_ha: float = Field(ge=0)
     estimated_volume_m3: float = Field(ge=0)
     uncertainty_pct: float = Field(ge=0, le=60)
     vh_threshold_db: float = -15.0
     weed_interference_flag: bool = False
-    source: Literal["gee_live", "gee_cached_thirappane", "planetary_computer_rtc"] = "gee_cached_thirappane"
+    source: str = "gee_cached_thirappane"
 
 
 class TankDynamicState(BaseModel):
@@ -278,7 +279,7 @@ class CascadeSnapshot(BaseModel):
     regime: RegimeMode
     scenario_name: str
     offline_mode_simulated: bool = False
-    tanks_static: list[TankStaticSpec]
+    tanks_static: list[TankStaticSpec] = Field(default_factory=list)
     tanks_state: list[TankDynamicState]
     sar_observations: list[SarObservation] = Field(default_factory=list)
     negotiation_rounds: list[NegotiationRound] = Field(default_factory=list)

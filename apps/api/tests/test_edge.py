@@ -105,9 +105,7 @@ class TestHmacAndReplayGuard:
             ("tank_id", "thirappane"),
         ],
     )
-    def test_tampering_any_signed_field_is_rejected(
-        self, field_name: str, tampered_value: object
-    ) -> None:
+    def test_tampering_any_signed_field_is_rejected(self, field_name: str, tampered_value: object) -> None:
         pkt = sign_telemetry(_sample_fields(seq_no=1), TEST_SECRET)
         tampered = pkt.model_copy(update={field_name: tampered_value})
 

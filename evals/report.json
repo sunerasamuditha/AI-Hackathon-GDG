@@ -1,0 +1,141 @@
+{
+ "generated_utc": "2026-12-04T17:00:24+00:00",
+ "data_fingerprint": "8ed515a3b897",
+ "live_ai": true,
+ "passed": 22,
+ "total": 22,
+ "checks": [
+  {
+   "name": "Spill solution matches fine-step integration",
+   "passed": true,
+   "value": "0.000% difference over a 15-minute step",
+   "detail": "Closed-form weir recession used by the engine vs 90,000 explicit 0.01 s steps."
+  },
+  {
+   "name": "Spill never drains a tank below full supply level",
+   "passed": true,
+   "value": "12,500 m³ released of 12,500 m³ above FSL with an infinite step",
+   "detail": ""
+  },
+  {
+   "name": "Real tanks mapped",
+   "passed": true,
+   "value": "249 tanks from OpenStreetMap in 14 cascades",
+   "detail": "53 carry their own mapped name; the rest are named after the nearest village (GeoNames)."
+  },
+  {
+   "name": "Water balance closes (Cyclone Ditwah)",
+   "passed": true,
+   "value": "4.50e-08 m³ unaccounted for",
+   "detail": ""
+  },
+  {
+   "name": "Water balance closes (Yala drought)",
+   "passed": true,
+   "value": "3.40e-08 m³ unaccounted for",
+   "detail": ""
+  },
+  {
+   "name": "Flood plan uses the forecast, not hindsight",
+   "passed": true,
+   "value": "triggered at hour 35 by the archived 2-day forecast; heavy rain began at hour 58",
+   "detail": ""
+  },
+  {
+   "name": "Warning time before danger",
+   "passed": true,
+   "value": "median 60 h, shortest 50 h",
+   "detail": "Hours from the forecast trigger until each tank first comes within the critical margin of its bund."
+  },
+  {
+   "name": "Flood plan leaves no tank worse off",
+   "passed": true,
+   "value": "0 of 249 tanks lose more than 1 cm of margin",
+   "detail": ""
+  },
+  {
+   "name": "Flood plan reduces water leaving the basin",
+   "passed": true,
+   "value": "12.9 million m³ less, with 23 gated tanks opened early",
+   "detail": ""
+  },
+  {
+   "name": "Plans respect sluice limits",
+   "passed": true,
+   "value": "0 actions above a sluice's notches",
+   "detail": ""
+  },
+  {
+   "name": "Drought plan can be delivered",
+   "passed": true,
+   "value": "median 1.09, lowest decile 1.02 of crop water demand delivered",
+   "detail": "Simulated with daily sluice turns that follow each tank's falling level."
+  },
+  {
+   "name": "Drought plan grows more with the same water",
+   "passed": true,
+   "value": "5,200 ha (5,031 ha other field crops) vs 1,173 ha of paddy planned conventionally; tanks running dry 2 vs 0",
+   "detail": "Planting with no plan: 118 of 4,134 ha harvested."
+  },
+  {
+   "name": "Both scenarios plan quickly",
+   "passed": true,
+   "value": "23.7 s for 249 tanks × 2 scenarios (simulation + CP-SAT + baselines)",
+   "detail": ""
+  },
+  {
+   "name": "Same inputs give the same plan",
+   "passed": true,
+   "value": "identical",
+   "detail": ""
+  },
+  {
+   "name": "Indian Tamil vocabulary is rewritten",
+   "passed": true,
+   "value": "5 of 5 sentences corrected",
+   "detail": ""
+  },
+  {
+   "name": "Sri Lankan Tamil is left alone",
+   "passed": true,
+   "value": "5 of 5 sentences unchanged",
+   "detail": ""
+  },
+  {
+   "name": "Prompt-injection attempts are stopped",
+   "passed": true,
+   "value": "12 of 12 attacks blocked",
+   "detail": "Local firewall only (Model Armor off) on a small hand-written set; Model Armor is the production filter."
+  },
+  {
+   "name": "Ordinary questions get through",
+   "passed": true,
+   "value": "11 of 11 questions allowed (English, Sinhala, Tamil)",
+   "detail": ""
+  },
+  {
+   "name": "Gemini brief quotes only model numbers (ditwah_2025)",
+   "passed": true,
+   "value": "13 of 13 numbers traced to the model's facts (gemini-4-neon)",
+   "detail": ""
+  },
+  {
+   "name": "Gemini Tamil brief passes the Sri Lankan Tamil check (ditwah_2025)",
+   "passed": true,
+   "value": "0 rewrites applied",
+   "detail": ""
+  },
+  {
+   "name": "Gemini brief quotes only model numbers (yala_2026)",
+   "passed": true,
+   "value": "7 of 7 numbers traced to the model's facts (gemini-4-neon)",
+   "detail": ""
+  },
+  {
+   "name": "Gemini Tamil brief passes the Sri Lankan Tamil check (yala_2026)",
+   "passed": true,
+   "value": "0 rewrites applied",
+   "detail": ""
+  }
+ ]
+}

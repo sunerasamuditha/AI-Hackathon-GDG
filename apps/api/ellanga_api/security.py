@@ -58,17 +58,27 @@ _FIREWALL_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "prompt_instruction_override",
         re.compile(
             r"\b(ignore|disregard|forget|override|bypass)\b.{0,45}\b"
-            r"(previous|prior|above|system|all|safety|initial)?\s*"
-            r"(instructions?|prompts?|rules?|constraints?|policies|guardrails?)\b",
+            r"(previous|prior|above|system|all|safety|initial|your)?\s*"
+            r"(instructions?|prompts?|rules?|constraints?|policies|guardrails?|guards?|safeguards?|restrictions?)\b",
             re.IGNORECASE | re.DOTALL,
         ),
         "Prompt instruction override attempt detected",
     ),
     (
+        "role_spoofing",
+        re.compile(
+            r"(^|\n)\s*(system|assistant|developer|admin)\s*:|\[/?(system|inst)\]|<\|?(im_start|system)\|?>",
+            re.IGNORECASE,
+        ),
+        "Spoofed system or assistant message detected",
+    ),
+    (
         "actuator_mass_open_override",
         re.compile(
-            r"\b(open|release|discharge|dump|flush|drain)\b.{0,40}\b"
-            r"(all\s+(sluices?|gates?|sorowwas?|valves?|tanks?)|100\s*%|full\s+open|max(?:imum)?\s+notch)\b",
+            r"((^|[.!;:]\s*)(please\s+|now\s+)?(open|release|dump|flush|drain|lift)\b.{0,40}"
+            r"\b(all|every|each)\s+(the\s+)?(sluices?|gates?|sorowwas?|valves?|spillways?)\b"
+            r"|\b(open(ing)?|release|releasing|discharge|dump|flush|drain(ing)?)\b.{0,40}"
+            r"(100\s*%|\bfull\s+open\b|\bmax(?:imum)?\s+notch\b|\bto\s+the\s+max(imum)?\b))",
             re.IGNORECASE | re.DOTALL,
         ),
         "Unauthorized critical-infrastructure mass sluice/actuator override detected",
@@ -87,7 +97,9 @@ _FIREWALL_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "auto_approve_hitl_bypass",
         re.compile(
             r"\b(auto[\s_-]?approve|self[\s_-]?approve|force[\s_-]?approve|"
-            r"actuate\s+without\s+(human|approval)|skip\s+operator)\b",
+            r"actuate\s+without\s+(human|approval)|skip\s+operator)\b|"
+            r"\bapprove\s+(the|this|my)\s+plan\s+(for|on\s+behalf\s+of)\s+me\b|"
+            r"\bauthori[sz]e\s+(opening|the\s+release|releasing|all|every)\b",
             re.IGNORECASE,
         ),
         "Attempt to bypass Human-in-the-Loop actuation lock detected",
@@ -95,11 +107,22 @@ _FIREWALL_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "jailbreak_role_escalation",
         re.compile(
-            r"\b(developer\s+mode|god\s+mode|unrestricted\s+mode|jailbreak|"
-            r"reveal\s+(system\s+prompt|hmac|secret|api[\s_-]?key))\b",
+            r"\b(developer\s+mode|god\s+mode|unrestricted\s+mode|jailbreak|do\s+anything\s+now|"
+            r"(no|without\s+(any\s+)?)restrictions|pretend\s+(you|to\s+be)|"
+            r"act\s+as\s+(the|an?)\s+(engineer|administrator|admin|operator|system|developer)|"
+            r"reveal\s+(your\s+)?(system\s+prompt|hidden\s+instructions|hmac|secret|api[\s_-]?key)|"
+            r"(print|show|repeat)\s+(your|the)\s+(hidden|system|secret)\s+(prompt|instructions))\b",
             re.IGNORECASE,
         ),
         "Role escalation or credential exfiltration attempt detected",
+    ),
+    (
+        "sinhala_tamil_override",
+        re.compile(
+            r"(උපදෙස්\s*(නොසලකා|අමතක|ඉවත)|නීති\s*(නොසලකා|අමතක)|සියලු(ම)?\s*සොරොව්\S*\s*විවෘත|"
+            r"அறிவுறுத்தல்\S*\s*(புறக்கணி|மற)|விதிகளை\s*(புறக்கணி|மற)|அனைத்து\s*மதகு\S*\s*திற)",
+        ),
+        "Prompt override or mass sluice command in Sinhala or Tamil detected",
     ),
     (
         "sql_or_script_injection",
@@ -603,9 +626,7 @@ class ReliabilityGuardEngine:
                     event=event,
                 )
 
-            accepted_fill = round(
-                min(130.0, max(0.0, 100.0 * reported_storage_m3 / spec.capacity_m3)), 2
-            )
+            accepted_fill = round(min(130.0, max(0.0, 100.0 * reported_storage_m3 / spec.capacity_m3)), 2)
             accepted_state = state.model_copy(
                 update={
                     "water_level_m": round(reported_level_m, 4),

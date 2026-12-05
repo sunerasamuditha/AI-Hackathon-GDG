@@ -14,6 +14,7 @@ import time
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from ellanga_contracts.models import (
     CascadeOptimizationResult,
@@ -30,6 +31,7 @@ from ortools.sat.python import cp_model
 
 SECONDS_PER_DAY = 86_400.0
 CRITICAL_FREEBOARD_MM = 500  # 0.50 m hard downstream safety coupling threshold
+COUPLING_TOLERANCE_M3 = 2  # integer-rounding allowance when comparing inflow against the no-release case
 SEEPAGE_HOLD_RHO_THRESHOLD = 0.55
 PONRAJAH_FUTILITY_RATIO = 3.0
 
@@ -262,6 +264,24 @@ class _CoreSolveOutput:
     slack_seepage: dict[TankId, int]
 
 
+def _no_release_projection(
+    order: Sequence[TankId], contexts: Mapping[TankId, Any], upstreams: Mapping[TankId, Sequence[TankId]]
+) -> tuple[dict[TankId, int], dict[TankId, float]]:
+    """Projected 24 h freeboard (mm) and spill (m³) of each tank with all sluices shut (linear model)."""
+    spill: dict[TankId, float] = {}
+    out: dict[TankId, int] = {}
+    for tid in order:
+        ctx = contexts[tid]
+        inflow = sum(0.85 * spill[u] for u in upstreams[tid] if u in spill)
+        raw = ctx.initial_storage_m3 + ctx.local_inflow_24h_m3 + inflow - ctx.evap_loss_24h_m3
+        excess = max(0.0, raw - ctx.capacity_m3)
+        spill[tid] = excess * (100 - ctx.surcharge_pct) / 100.0
+        end = raw - spill[tid]
+        m3_per_mm = max(1, int(round(ctx.local_area_m2 / 1000.0)))
+        out[tid] = int(ctx.initial_fb_mm - (end - ctx.initial_storage_m3) / m3_per_mm)
+    return out, spill
+
+
 class CascadeOptimizer:
     """Deterministic OR-Tools CP-SAT optimizer for the Ellanga tank cascade."""
 
@@ -403,6 +423,9 @@ class CascadeOptimizer:
         gross_crop_vol_vars: dict[TankId, cp_model.IntVar] = {}
         cascade_transfer_vars: dict[TankId, cp_model.IntVar] = {}
 
+        link_inflow: dict[tuple[TankId, TankId], cp_model.LinearExpr] = {}
+        m3_per_mm_by_tank: dict[TankId, int] = {}
+
         # 1. Create per-tank variables and mass-balance + physical invariants
         for tid in order:
             ctx = contexts[tid]
@@ -471,6 +494,7 @@ class CascadeOptimizer:
 
             # Upstream inflow over 24h (spill + sluice drainage/return transfer)
             up_inflow_terms: list[cp_model.LinearExpr] = []
+            m3_per_mm_by_tank[tid] = max(1, int(round(ctx.local_area_m2 / 1000.0)))
             for uid in upstreams[tid]:
                 u_ctx = contexts[uid]
                 # 85% of upstream spillway overflow reaches downstream tank in 24h
@@ -487,6 +511,7 @@ class CascadeOptimizer:
                 up_sluice_term = model.NewIntVar(0, max_possible_vol, f"up_sluice_{uid}_to_{tid}")
                 model.AddDivisionEquality(up_sluice_term, sluice_vol_vars[uid] * transfer_pct, 100)
                 up_inflow_terms.append(up_sluice_term)
+                link_inflow[(uid, tid)] = up_spill_term + up_sluice_term
 
             raw_storage = model.NewIntVar(-max_possible_vol, max_possible_vol, f"raw_storage_{tid}")
             model.Add(
@@ -550,20 +575,32 @@ class CascadeOptimizer:
             model.Add(fb_mm == ctx.initial_fb_mm - delta_h_mm)
             proj_fb_mm_vars[tid] = fb_mm
 
-        # 2. Invariant 5: Downstream channel safety coupling (hard guard on <0.5 m freeboard)
+        # 2. Invariant 5: Downstream channel safety coupling (never leave a downstream tank worse off).
+        # If the downstream tank keeps 0.50 m of freeboard with every gate shut, a release may not push it
+        # below 0.50 m. If the storm alone takes it below 0.50 m, a release must be offset by the spill it
+        # saves, so the downstream tank receives no extra water in the 24 h window (a cyclone pre-release
+        # mostly turns spill into earlier sluice flow). Slack (diagnostic mode only) is in mm of stage.
+        no_release_fb, no_release_spill = _no_release_projection(order, contexts, upstreams)
         fb_penalty_terms: list[cp_model.LinearExpr] = []
         for tid in order:
             d_tid = downstream[tid]
             if d_tid is None:
                 continue
             rel_bool = is_releasing_vars[tid]
-            # Upstream tank may not actively release via sluice if downstream freeboard < 0.50 m
-            model.Add(proj_fb_mm_vars[d_tid] + slack_fb_vars[d_tid] >= CRITICAL_FREEBOARD_MM).OnlyEnforceIf(
-                rel_bool
-            )
-            # Soft margin penalty if downstream projected freeboard dips below 0.75 m while releasing
+            if no_release_fb[d_tid] >= CRITICAL_FREEBOARD_MM or (tid, d_tid) not in link_inflow:
+                model.Add(
+                    proj_fb_mm_vars[d_tid] + slack_fb_vars[d_tid] >= CRITICAL_FREEBOARD_MM
+                ).OnlyEnforceIf(rel_bool)
+            else:
+                inflow_without = int(0.85 * no_release_spill[tid]) + COUPLING_TOLERANCE_M3
+                model.Add(
+                    link_inflow[(tid, d_tid)]
+                    <= inflow_without + slack_fb_vars[d_tid] * m3_per_mm_by_tank[d_tid]
+                ).OnlyEnforceIf(rel_bool)
+            # Soft penalty for eroding the downstream margin below 0.75 m (relative to doing nothing)
             margin_def = model.NewIntVar(0, 10_000, f"fb_margin_def_{tid}_{d_tid}")
-            model.Add(margin_def >= 750 - proj_fb_mm_vars[d_tid]).OnlyEnforceIf(rel_bool)
+            soft_floor = min(750, no_release_fb[d_tid])
+            model.Add(margin_def >= soft_floor - proj_fb_mm_vars[d_tid]).OnlyEnforceIf(rel_bool)
             fb_penalty_terms.append(margin_def)
 
         # 3. Regime-specific objectives & Yala Bethma/OFC sub-model
@@ -756,14 +793,16 @@ class CascadeOptimizer:
                 objective_terms.append(200_000 * min_b)
                 objective_terms.append(-120_000 * spread_b)
 
-                # Pairwise L1 gap minimization directly mirrors Gini numerator
-                tid_list = list(bethma_pct_vars.keys())
-                for i in range(len(tid_list)):
-                    for j in range(i + 1, len(tid_list)):
-                        gap = model.NewIntVar(0, 100, f"gap_{i}_{j}")
-                        model.Add(gap >= bethma_pct_vars[tid_list[i]] - bethma_pct_vars[tid_list[j]])
-                        model.Add(gap >= bethma_pct_vars[tid_list[j]] - bethma_pct_vars[tid_list[i]])
-                        objective_terms.append(-18_000 * gap)
+                # L1 deviation from the cascade mean (O(N) variables; tracks the Gini numerator closely
+                # and scales to basins with hundreds of tanks, unlike pairwise gaps)
+                n_b = len(all_b)
+                sum_b = model.NewIntVar(0, 100 * n_b, "sum_bethma_pct")
+                model.Add(sum_b == sum(all_b))
+                for k, (b_tid, b_var) in enumerate(bethma_pct_vars.items()):
+                    dev = model.NewIntVar(0, 100 * n_b, f"dev_{k}_{b_tid}")
+                    model.Add(dev >= n_b * b_var - sum_b)
+                    model.Add(dev >= sum_b - n_b * b_var)
+                    objective_terms.append(-(18_000 * max(1, n_b - 1) // n_b) * dev)
 
             for margin_def in fb_penalty_terms:
                 objective_terms.append(-25_000 * margin_def)
@@ -771,11 +810,13 @@ class CascadeOptimizer:
         model.Maximize(sum(objective_terms))
 
         solver = cp_model.CpSolver()
+        limit_s = time_limit_override_s if time_limit_override_s is not None else self.time_limit_s
         solver.parameters.num_search_workers = 1
-        solver.parameters.max_time_in_seconds = (
-            time_limit_override_s if time_limit_override_s is not None else self.time_limit_s
-        )
         solver.parameters.random_seed = 42
+        # Deterministic work budget: the same inputs give the same plan on every run (reproducible demo
+        # numbers); the wall-clock limit is only a safety net.
+        solver.parameters.max_deterministic_time = limit_s
+        solver.parameters.max_time_in_seconds = limit_s * 4
 
         status = solver.Solve(model)
         solve_ms = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -919,12 +960,29 @@ class CascadeOptimizer:
             mobilization_min = 5
         road_circuity = 1.35
 
+        # Crews mobilise from the cascade's centre (Agrarian Services Centre proxy) with small offsets;
+        # the original Thirappane roster is kept when optimising the legacy 6-tank study cascade.
+        cen_lat = sum(specs_map[t].lat for t in candidate_ids) / len(candidate_ids)
+        cen_lon = sum(specs_map[t].lon for t in candidate_ids) / len(candidate_ids)
+        legacy = all(
+            abs(specs_map[t].lat - 8.22) < 0.05 and abs(specs_map[t].lon - 80.525) < 0.05
+            for t in candidate_ids
+        )
+        offsets = (
+            (0.0, 0.0),
+            (0.012, -0.010),
+            (-0.012, 0.010),
+            (0.010, 0.012),
+            (-0.010, -0.012),
+            (0.0, 0.015),
+        )
         crews: list[tuple[str, float, float]] = []
         for idx in range(num_crews):
-            if idx < len(_CREW_ROSTER):
+            if legacy and idx < len(_CREW_ROSTER):
                 crews.append(_CREW_ROSTER[idx])
             else:
-                crews.append((f"DMC-Squad-{idx + 1}", 8.210, 80.538))
+                dlat, dlon = offsets[idx % len(offsets)]
+                crews.append((_CREW_ROSTER[idx % len(_CREW_ROSTER)][0], cen_lat + dlat, cen_lon + dlon))
 
         risk_scores: dict[TankId, float] = {}
         is_piping: dict[TankId, bool] = {}
@@ -1600,10 +1658,16 @@ class CascadeOptimizer:
             )
 
         if dd_breach > 0:
-            actual_dd_m = max(
-                (ctx.initial_storage_m3 - diag.end_storages_m3.get(query_tank_id, ctx.initial_storage_m3)),
-                diag.sluice_vols_m3.get(query_tank_id, 0) - ctx.local_inflow_24h_m3 // 2,
-            ) / ctx.local_area_m2
+            actual_dd_m = (
+                max(
+                    (
+                        ctx.initial_storage_m3
+                        - diag.end_storages_m3.get(query_tank_id, ctx.initial_storage_m3)
+                    ),
+                    diag.sluice_vols_m3.get(query_tank_id, 0) - ctx.local_inflow_24h_m3 // 2,
+                )
+                / ctx.local_area_m2
+            )
             return (
                 "RAPID_DRAWDOWN_SLOPE_LIMIT",
                 f"Blocked by earthen bund slope-stability limit: notch {force_notch}/{spec.sluice_notches} "

@@ -1,0 +1,214 @@
+"""AI routes: Gemini on Vertex AI for briefs, spoken alerts, field triage, explanations and the copilot."""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from collections import defaultdict, deque
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from ellanga_api.ai.client import AIUnavailable
+from ellanga_api.ai.features import explain_cascade, situation_brief, triage_report, village_alert
+
+router = APIRouter(prefix="/api", tags=["ai"])
+Lang = Literal["en", "si", "ta"]
+_AUDIO_NAME = re.compile(r"^[a-f0-9]{32}\.wav$")
+_hits: dict[str, deque[float]] = defaultdict(deque)
+_hits_lock = threading.Lock()
+RATE_PER_MIN = 20
+
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    return (forwarded or (request.client.host if request.client else "?")).split(",")[0].strip()
+
+
+def over_limit(ip: str) -> bool:
+    """Count one AI request for `ip`; True when it exceeds RATE_PER_MIN in the last minute."""
+    now = time.time()
+    with _hits_lock:
+        q = _hits[ip]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= RATE_PER_MIN:
+            return True
+        q.append(now)
+        if len(_hits) > 5000:  # forget idle visitors
+            for key in [k for k, v in _hits.items() if not v][:2500]:
+                _hits.pop(key, None)
+        return False
+
+
+def _rate_limit(request: Request) -> None:
+    """At most RATE_PER_MIN AI requests per minute per visitor, to keep the public demo within budget."""
+    if over_limit(client_ip(request)):
+        raise HTTPException(
+            status_code=429, detail="Too many AI requests from this device. Please wait a minute."
+        )
+
+
+def _guard(request: Request, text: str, source: str) -> None:
+    """Prompt-injection firewall (and Model Armor when enabled) on any free text sent to Gemini."""
+    verdict = request.app.state.guard.sanitize_user_prompt(text, source=source)
+    if not verdict.safe:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "That message looks like an attempt to override the assistant's safety rules, "
+                "so it was not sent."
+            ),
+        )
+
+
+@router.get("/ai/status")
+def ai_status(request: Request) -> dict[str, Any]:
+    return request.app.state.ai.public_status()
+
+
+@router.get("/brief")
+def brief(
+    request: Request, scenario: Annotated[str, Query()], lang: Annotated[Lang, Query()] = "en"
+) -> dict[str, Any]:
+    ai, basin = request.app.state.ai, request.app.state.basin
+    try:
+        return situation_brief(ai, basin, scenario, lang)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'\"")) from exc
+    except AIUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class AlertIn(BaseModel):
+    tank_id: str
+    scenario: str
+    time_index: int = Field(default=0, ge=0)
+    lang: Lang = "si"
+
+
+@router.post("/alerts")
+def alerts(body: AlertIn, request: Request) -> dict[str, Any]:
+    _rate_limit(request)
+    try:
+        return village_alert(
+            request.app.state.ai,
+            request.app.state.basin,
+            body.tank_id,
+            body.scenario,
+            body.time_index,
+            body.lang,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'\"")) from exc
+    except AIUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/audio/{name}")
+def audio(name: str, request: Request) -> FileResponse:
+    if not _AUDIO_NAME.match(name):
+        raise HTTPException(status_code=404, detail="No such audio file.")
+    path = request.app.state.ai.cache_dir / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="No such audio file.")
+    return FileResponse(str(path), media_type="audio/wav", headers={"Cache-Control": "public, max-age=86400"})
+
+
+class TriageIn(BaseModel):
+    tank_id: str
+    text: str = Field(min_length=3, max_length=2000)
+    image_b64: str | None = Field(default=None, max_length=8_000_000)
+    image_mime: str = "image/jpeg"
+    lang: Lang = "en"
+    scenario: str = "ditwah_2025"
+    time_index: int = Field(default=0, ge=0)
+
+
+@router.post("/triage")
+def triage(body: TriageIn, request: Request) -> dict[str, Any]:
+    _rate_limit(request)
+    _guard(request, body.text, "field_report")
+    basin = request.app.state.basin
+    if body.tank_id not in basin.registry.specs:
+        raise HTTPException(status_code=404, detail=f"No tank with id '{body.tank_id}'")
+    fill = 90.0
+    try:
+        series = basin.result(body.scenario)["tanks"][body.tank_id]["fill_plan"]
+        fill = float(series[min(body.time_index, len(series) - 1)])
+    except KeyError:
+        pass
+    result = triage_report(
+        request.app.state.ai,
+        request.app.state.settings,
+        body.tank_id,
+        body.text,
+        body.image_b64,
+        body.image_mime,
+        fill,
+        body.lang,
+    )
+    result["tank_id"] = body.tank_id
+    result["fill_pct"] = round(fill, 1)
+    report = {
+        "at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "tank_id": body.tank_id,
+        "text": body.text[:500],
+        "lang": body.lang,
+        "has_photo": bool(body.image_b64),
+        "source": result["source"],
+        "failure_mode": result["failure_mode"],
+        "urgency_0_4": result["urgency_0_4"],
+    }
+    request.app.state.reports.append(report)
+    request.app.state.store.save("field_reports", report)
+    del request.app.state.reports[:-200]
+    return result
+
+
+@router.get("/reports")
+def reports(request: Request, tank_id: str | None = None) -> dict[str, Any]:
+    items = [r for r in request.app.state.reports if tank_id is None or r["tank_id"] == tank_id]
+    return {"reports": list(reversed(items))[:50]}
+
+
+@router.get("/explain")
+def explain(
+    request: Request,
+    scenario: Annotated[str, Query()],
+    cascade: Annotated[str, Query()],
+    lang: Annotated[Lang, Query()] = "en",
+) -> dict[str, Any]:
+    _rate_limit(request)
+    try:
+        return explain_cascade(request.app.state.ai, request.app.state.basin, scenario, cascade, lang)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'\"")) from exc
+    except AIUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class CopilotIn(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+    lang: Lang = "en"
+    session_id: str = Field(default="anon", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+@router.post("/copilot")
+async def copilot(body: CopilotIn, request: Request) -> dict[str, Any]:
+    _rate_limit(request)
+    _guard(request, body.message, "copilot")
+    agent = request.app.state.copilot
+    if agent is None:
+        raise HTTPException(status_code=503, detail="The assistant is not available on this server.")
+    try:
+        return await agent.ask(body.session_id, body.message, body.lang)
+    except AIUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:  # surface agent errors as a readable message, not a stack trace
+        raise HTTPException(
+            status_code=502, detail=f"The assistant could not answer ({type(exc).__name__})."
+        ) from exc

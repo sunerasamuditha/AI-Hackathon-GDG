@@ -1,0 +1,10 @@
+# Upload only what the container build needs (Cloud Build also applies .dockerignore).
+#!include:.gitignore
+.git
+.github
+.vscode
+.venv
+**/node_modules
+apps/web/dist
+pipeline/basin/data/raw
+firmware
