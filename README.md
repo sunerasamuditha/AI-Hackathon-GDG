@@ -123,7 +123,7 @@ The interface is fully trilingual (English, සිංහල, தமிழ்), w
   structured, cached by prompt, capped per day and rate-limited per visitor. Tamil output passes a Sri Lankan Tamil
   linter that rewrites Indian Tamil vocabulary (ஏரி → குளம்).
 - **Sensor** (`firmware/`, `scripts/edge_simulator.py`): an ESP32 water-level node signs each reading
-  (HMAC-SHA256, rising sequence numbers); the server rejects forgeries and replays and filters the level (Kalman).
+  (HMAC-SHA256, rising sequence numbers); Operated via LoRa and Cellular data and live updates on the map: the server rejects forgeries and replays and filters the level (Kalman).
 
 ## Honest about the data
 
