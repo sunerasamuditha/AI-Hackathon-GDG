@@ -173,9 +173,7 @@ Environment (all optional): `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJ
 `GOOGLE_MAPS_BROWSER_KEY`, `GOOGLE_WEATHER_API_KEY`, `EDGE_HMAC_SECRET`.
 
 Rebuild the data with `make data` (OpenStreetMap, GeoNames, Open-Meteo and Earth Engine). Regenerate Sinhala and
-Tamil UI text with `make translate`. The full manual is [docs/USER_GUIDE.md](docs/USER_GUIDE.md); the finals script
-is [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
-
+Tamil UI text with `make translate`. The full manual is [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 ## Repository
 
 ```
@@ -203,9 +201,11 @@ Platform. The demo video's opening scene contains modified Copernicus Sentinel-2
 
 ## AI tools used to build
 
-- **Claude Code** (Anthropic): coding assistant for most of the implementation, tests, documentation, the
-  architecture diagram and the demo-video pipeline.
-- **Gemini** (Google): Gemini 4 Neon for an independent code review; Gemini for the Sinhala and Tamil interface
-  translations and tank-name transliteration (`scripts/translate_ui.py`); Gemini 3.8 Flash TTS for the demo video's
-  voiceover.
+Google Antigravity IDE and Antigravity 2.0: Served as the primary AI-powered development environment, assisting with most of the implementation, test development, technical documentation, system architecture diagram generation, and demo-video production pipeline.
+
+Google Gemini: Used extensively throughout the development workflow:
+- Gemini 4 Carbon & Neon: Independent code review and implementation assessment.
+- Gemini: Sinhala and Tamil interface translations and tank-name transliteration through scripts/translate_ui.py.
+- Gemini 3.8 Flash TTS: Generation of the demo video's voiceover.
+Google Nano Banana Pro: Used for AI-powered visual asset generation, including the project logo and other graphical elements.
 <!-- Team: add any other assistant you used (for example Google Antigravity, which also earns the +5 bonus). -->
