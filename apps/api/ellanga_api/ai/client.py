@@ -189,11 +189,13 @@ class GeminiService:
 
         self._check_budget()
         t0 = time.perf_counter()
-        prompt = f"{style}\n\n{text}" if style else text
+        # Text only: Gemini TTS reads everything in `contents` aloud, including any style or delivery note
+        # placed before the text (and it refuses a system instruction), so the voice choice is the only style.
+        _ = style
         try:
             resp = self.client().models.generate_content(
                 model=model,
-                contents=prompt,
+                contents=text,
                 config=types.GenerateContentConfig(
                     response_modalities=["AUDIO"],
                     speech_config=types.SpeechConfig(

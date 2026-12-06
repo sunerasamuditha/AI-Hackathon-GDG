@@ -6,6 +6,7 @@ import { fmtNumber } from "../../lib/format";
 import { SensorPanel } from "./SensorPanel";
 import { useT, type MessageKey } from "../../lib/i18n";
 import { useUi } from "../../lib/store";
+import { BrandMark } from "../../components/Brand";
 
 interface LintResult {
   sanitized_text: string;
@@ -248,6 +249,11 @@ gate_timing · rain_forecast`}</pre>
             <p className="small muted">{t("lab.evals.none")}</p>
           )}
         </section>
+
+        <footer className="credit">
+          <BrandMark height={30} />
+          <span className="small muted">{t("lab.credit")}</span>
+        </footer>
       </div>
     </main>
   );

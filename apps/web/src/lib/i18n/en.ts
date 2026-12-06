@@ -195,6 +195,7 @@ export const en = {
   "field.pending": "{n} report(s) waiting to send",
 
   "lab.title": "How Ellanga works",
+  "lab.credit": "KernelKrew · AI Kasthiram · DevFest Sri Lanka 2026",
   "lab.subtitle": "Every number in Ellanga comes from a real dataset, a model, or a clearly marked estimate.",
 
   "copilot.title": "Ask Ellanga",

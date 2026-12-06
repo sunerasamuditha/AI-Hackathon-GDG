@@ -181,6 +181,7 @@ export const ta: Partial<Record<MessageKey, string>> = {
   "field.offline": "நீங்கள் ஆஃப்லைனில் உள்ளீர்கள். புகார்கள் சேமிக்கப்பட்டு பின்னர் அனுப்பப்படும்.",
   "field.pending": "{n} புகார்(கள்) அனுப்பக் காத்திருக்கின்றன",
   "lab.title": "Ellanga எவ்வாறு இயங்குகிறது",
+  "lab.credit": "KernelKrew · AI Kasthiram · DevFest Sri Lanka 2026",
   "lab.subtitle": "Ellanga இல் உள்ள ஒவ்வொரு எண்ணும் ஒரு உண்மையான தரவுத்தொகுப்பு, மாதிரி அல்லது தெளிவாகக் குறிக்கப்பட்ட மதிப்பீட்டிலிருந்து வருகிறது.",
   "copilot.title": "Ellanga இடம் கேளுங்கள்",
   "copilot.placeholder": "குளம், வானிலை முன்னறிவிப்பு அல்லது திட்டம் பற்றிக் கேளுங்கள்",

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Menu, MessageCircle, Moon, PlayCircle, Sun, X } from "lucide-react";
 import { useT } from "../lib/i18n";
 import { useUi } from "../lib/store";
+import { BrandMark, BrandWordmark } from "./Brand";
 import type { Lang } from "../lib/types";
 
 const LANGS: { code: Lang; label: string }[] = [
@@ -51,14 +52,9 @@ export function TopBar() {
         </nav>
       )}
       <Link href="/" className="brand" aria-label={t("brand.name")}>
-        <span className="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M8 40c6 0 6-6 12-6s6 6 12 6 6-6 12-6 6 6 12 6" />
-            <path d="M14 24 32 12l18 12" />
-          </svg>
-        </span>
+        <BrandMark className="brand-mark" height={40} />
         <span className="brand-text">
-          <span className="brand-name">{t("brand.name")}</span>
+          <BrandWordmark className="brand-name" height={19} />
           <span className="brand-tag">{t("brand.tagline")}</span>
         </span>
       </Link>

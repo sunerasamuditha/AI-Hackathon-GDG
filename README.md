@@ -1,9 +1,17 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-dark.svg">
+    <img src="docs/img/logo.svg" alt="Ellanga" width="420">
+  </picture>
+</p>
+
 # Ellanga — flood warnings and fair water sharing for Sri Lanka's village tank cascades
 
-> DevFest Sri Lanka 2026 AI Hackathon · Track 2: Sustainability
+> **Team KernelKrew** · AI Kasthiram, DevFest Sri Lanka 2026 · Track 2: Sustainability
 >
 > **Live app:** https://ellanga-vqnlbkvnjq-el.a.run.app · **Agent card (A2A):** `/.well-known/agent-card.json` · **MCP:** `/mcp/`
-> · **User guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+> · **User guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md) · **Architecture:** [docs/img/architecture.png](docs/img/architecture.png)
+<!-- Demo video: add the link here after uploading demo-video/out/ellanga-demo.mp4 -->
 
 Sri Lanka's dry zone runs on thousands of small village tanks (*wewa* in Sinhala, *kulam* in Tamil) linked into
 cascades: water spilling from one tank feeds the next. The system is centuries old and recognised by the FAO as a
@@ -85,17 +93,12 @@ The interface is fully trilingual (English, සිංහල, தமிழ்), w
 | **OR-Tools CP-SAT** | Per-cascade flood and drought plans within sluice, drawdown, dead-storage and downstream-safety limits |
 | **Cloud Run**, **Cloud Build**, **Artifact Registry** | One container serving the web app, API, A2A and MCP; plans precomputed at build time |
 | **Secret Manager**, **Firestore** | Keys at runtime; durable approvals, field reports and sensor readings |
+| **Cloud Scheduler** | Refreshes Live mode every 3 hours with a Google-signed OIDC token |
+| **Workbox**, **Noto Sans Sinhala / Tamil** | Offline caching for the field app; Sinhala and Tamil typography (Google Fonts) |
 
 ## How it works
 
-```
-OpenStreetMap ─┐                                   ┌─ Gemini on Vertex AI (briefs, alerts + voice,
-GeoNames ──────┤   pipeline/basin   ┌─ hydrology ─┐ │  explanations, triage) ─ grounded in model facts
-Open-Meteo ────┼─▶ registry.json ──▶│  engine     ├─┼─ ADK agent ─ A2A /a2a  ·  MCP /mcp
-Earth Engine ──┘   satellite.json   │  CP-SAT     │ │
-                   (249 tanks)      └─ baselines ─┘ └─ FastAPI ─▶ React PWA (2D/3D map, plan, field, lab, tour)
-ESP32 sensor ── HMAC-signed ── /api/edge/telemetry ─┘   plans cached by data + code fingerprint   Cloud Run · Firestore
-```
+![Architecture: the data, Ellanga on one Cloud Run service, and the people and agents it serves](docs/img/architecture.png)
 
 - **Data** (`pipeline/basin`): OpenStreetMap tank polygons; Earth Engine traces each tank's outlet down MERIT Hydro
   flow directions (on a grid 6 km wider than the study area, so tanks on its edge keep their paths) to the next
@@ -128,7 +131,7 @@ ESP32 sensor ── HMAC-signed ── /api/edge/telemetry ─┘   plans cached
 | --- | --- | --- |
 | Tank outlines and areas (OpenStreetMap), drainage paths (MERIT Hydro via Earth Engine), elevation (GLO-30), buildings downstream (Open Buildings), starting levels (Sentinel-1), hourly rain and evaporation (ERA5), archived and live forecasts | Depth, capacity, sluice size, spillway width and command area, from each tank's area with published size rules | Before the heavy rain the model is wetter than radar shows (26 Nov 2025: most tanks full in the model, 85% of full extent on radar). Radar misses water under floating plants; tanks under 4 ha take the median of the tanks radar can see. Sinhala and Tamil interface text is a Gemini translation awaiting native review |
 
-The sensor node is a bench-tested prototype; the server path is live. Field trials on a real tank are the next step.
+The sensor node's firmware is written and its server path is live (tested with a signed simulator); building the bench node and a field trial on a real tank are next.
 
 **Corrections (5 December 2026).** An independent review of the code found, and we fixed: a small tank credited
 with a river's catchment (Maha Nelumbewa Wewa, 554 km²), tanks on the study area's edge with no drainage path
@@ -158,7 +161,7 @@ the corrected model: more tanks come close to their bund top (46, not 25), the w
 make bootstrap                 # uv + pnpm installs
 cp .env.example .env           # optional keys; the app runs without them (AI features then say they are off)
 make dev                       # API on :8000, web app on :5173
-make check                     # secret/mock scan, lint, types, 110 tests
+make check                     # secret/mock scan, lint, types, 111 tests
 make evals                     # physics, planning, satellite, data and safety checks -> evals/report.json
 make sensor-sim                # signed water-level readings, exactly like the ESP32 node
 docker compose up --build      # the judges' container on http://localhost:8080
@@ -186,7 +189,8 @@ evals/                  evaluation suite and report
 firmware/               ESP32-S3 water-level node and hardware guide
 scripts/                sensor simulator, UI translation, secret/mock scan
 infra/gcp/              Cloud Run deploy script
-docs/                   user guide, demo script, submission checklist
+docs/                   user guide, demo script, submission answers, architecture diagram
+demo-video/             the demo video's sources: narration, 3D explainer (Earth Engine terrain), scripted recording, edit
 ```
 
 ## Data credits
@@ -194,8 +198,14 @@ docs/                   user guide, demo script, submission checklist
 Tank outlines © OpenStreetMap contributors (ODbL). Place names: GeoNames (CC BY 4.0). Weather: Open-Meteo
 (CC BY 4.0), ERA5 reanalysis from the Copernicus Climate Change Service. Earth Engine datasets: MERIT Hydro,
 Copernicus GLO-30 DEM, Copernicus Sentinel-1 and Sentinel-2 (with Cloud Score+), Google Open Buildings v3, JRC Global
-Surface Water, Dynamic World. Basemap, 3D map and forecast: Google Maps Platform.
+Surface Water, Dynamic World, ESA WorldCover 2021 (demo video terrain only). Basemap, 3D map and forecast: Google Maps
+Platform. The demo video's opening scene contains modified Copernicus Sentinel-2 data (2024–2025).
 
 ## AI tools used to build
 
-<!-- Team: list the AI coding assistants you used (the hackathon asks for this). -->
+- **Claude Code** (Anthropic): coding assistant for most of the implementation, tests, documentation, the
+  architecture diagram and the demo-video pipeline.
+- **Gemini** (Google): Gemini 4 Neon for an independent code review; Gemini for the Sinhala and Tamil interface
+  translations and tank-name transliteration (`scripts/translate_ui.py`); Gemini 3.8 Flash TTS for the demo video's
+  voiceover.
+<!-- Team: add any other assistant you used (for example Google Antigravity, which also earns the +5 bonus). -->

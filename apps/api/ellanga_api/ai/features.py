@@ -31,11 +31,6 @@ from ellanga_api.voice.lexical_guard import audit_and_sanitize_alert
 
 Lang = Literal["en", "si", "ta"]
 LANG_NAMES = {"en": "English", "si": "Sinhala", "ta": "Sri Lankan Tamil"}
-STYLE = {
-    "en": "Calm, clear Sri Lankan English radio announcer reading a short safety notice.",
-    "si": "Calm, respectful Sinhala community broadcaster in Anuradhapura reading a short safety notice.",
-    "ta": "Calm, respectful Sri Lankan Tamil community broadcaster reading a short safety notice.",
-}
 VOCAB = (
     "In Sinhala use වැව for tank and වාන for spillway. "
     "In Sri Lankan Tamil use குளம் for tank, வான் for spillway, "
@@ -233,7 +228,7 @@ def village_alert(
     text, passed, blocked = _tamil_safe(out.text.strip(), lang, spoken=True)
     audio_url = None
     try:
-        wav = ai.speak(text, voice="Kore", style=STYLE[lang])
+        wav = ai.speak(text, voice="Kore")  # no style note: Gemini TTS would read it aloud
         audio_url = f"/api/audio/{wav.name}"
     except AIUnavailable:
         pass

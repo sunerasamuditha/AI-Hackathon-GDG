@@ -181,6 +181,7 @@ export const si: Partial<Record<MessageKey, string>> = {
   "field.offline": "ඔබ නොබැඳිව ඇත. වාර්තා සුරැකී පසුව යැවෙනු ඇත.",
   "field.pending": "යැවීමට වාර්තා {n} ක් ඇත",
   "lab.title": "Ellanga ක්‍රියා කරන ආකාරය",
+  "lab.credit": "KernelKrew · AI Kasthiram · DevFest Sri Lanka 2026",
   "lab.subtitle": "Ellanga හි සෑම අගයක්ම සැබෑ දත්ත, ආකෘතියක් හෝ පැහැදිලිව සඳහන් කළ ඇස්තමේන්තුවකි.",
   "copilot.title": "Ellanga වෙතින් අසන්න",
   "copilot.placeholder": "වැවක්, පුරෝකථනය හෝ සැලැස්ම ගැන අසන්න",

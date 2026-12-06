@@ -260,3 +260,25 @@ def test_the_level_filter_recovers_when_the_level_really_moves() -> None:
         spike.update(z, 10 / 3600)
     assert spike.update(1.6, 10 / 3600).glitch_rejected  # one wild reading is still a glitch
     assert not spike.update(1.0, 10 / 3600).glitch_rejected and abs(spike.level_m - 1.0) < 0.01
+
+
+# ---- spoken warnings ---------------------------------------------------------------------------------------
+
+
+def test_spoken_warnings_send_only_the_warning_text(settings, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Gemini TTS reads every word it is sent: a style note before the warning was spoken aloud in English."""
+    from types import SimpleNamespace
+
+    from ellanga_api.ai.client import GeminiService
+
+    sent: list[object] = []
+
+    def generate_content(model: str, contents: object, config: object) -> object:
+        sent.append(contents)
+        part = SimpleNamespace(inline_data=SimpleNamespace(data=b"RIFF0000WAVE", mime_type="audio/wav"))
+        return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
+
+    ai = GeminiService(settings, tmp_path)
+    ai.client = lambda: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))  # type: ignore[method-assign]
+    ai.speak("වැව පිරී ඇත.", voice="Kore", style="Calm broadcaster reading a notice.")
+    assert sent == ["වැව පිරී ඇත."]
